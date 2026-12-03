@@ -30,11 +30,12 @@ promises. Take it, run it, break it, make it yours.
 python demo.py
 ```
 
-This builds a 10-day fictional driving history for a Demo R2 in Los
-Angeles (Venice home base, Disneyland day trip, Newport Beach fast
-charge, the works), runs the real analysis pipeline on it, and writes
-a dashboard stamped with a demo banner. All data is synthetic; the
-places are real, the driver is not.
+This builds a 30-day fictional driving history for a Demo R2 in Los
+Angeles (Santa Monica home base, weekday commutes on real road routes,
+Westside outings, a Thanksgiving drive to Pasadena, home, workplace
+and DC fast charging), runs the real analysis pipeline on it, and
+writes a dashboard stamped with a demo banner. All data is synthetic;
+the places are real, the driver is not.
 
 Open `demo-data/www/rivian-dashboard.html` in a browser to click around.
 The whole `demo-data/www/` folder is a static site, so you can also
