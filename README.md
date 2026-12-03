@@ -31,7 +31,7 @@ python demo.py
 ```
 
 This builds a 30-day fictional driving history for a Demo R2 in Los
-Angeles (Culver City home base, weekday commutes on real road routes,
+Angeles (Santa Monica home base, weekday commutes on real road routes,
 Westside outings, a Thanksgiving drive to Pasadena, home, workplace
 and DC fast charging), runs the real analysis pipeline on it, and
 writes a dashboard stamped with a demo banner. All data is synthetic;

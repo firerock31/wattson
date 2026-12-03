@@ -4,8 +4,8 @@
 Usage:
     python demo.py [--out demo-data] [--days 30]
 
-Builds a 30-day fictional driving history for a Demo R2 based in Culver
-City, Los Angeles (Culver City Hall as home base), runs the real derive +
+Builds a 30-day fictional driving history for a Demo R2 based in Santa
+Monica, Los Angeles (Santa Monica City Hall as home base), runs the real derive +
 report pipeline on it, and writes a dashboard stamped with a demo banner.
 
 Drives follow real road routes (demo_routes.json, fetched once from the
@@ -61,7 +61,7 @@ PLAN = [
     COMMUTE + [("19:20", "home-steps"), ("21:15", "steps-home")],
     [("08:25", "home-work"), ("16:40", "work-home")],
     [("16:10", "home-griffith"), ("19:30", "griffith-home")],   # Sat
-    [("11:00", "home-foxhills"), ("12:40", "foxhills-home")],   # Sun
+    [("11:00", "home-mall"), ("12:40", "mall-home")],   # Sun
     GROCERY_COMMUTE,
     COMMUTE,
     [("10:00", "home-costco"), ("11:15", "costco-home")],
@@ -80,8 +80,8 @@ ERRANDS = {2: (2, 1.4), 16: (1, 0.8), 23: (3, 2.1), 27: (1, 0.6)}
 SKIP_HOME_CHARGE_NIGHTS = {19}
 # Away-from-home charging: (day index, place key, start "HH:MM", kW, target %, $/kWh).
 AWAY_CHARGES = [
-    (11, "work", "09:05", 7.2, 85, 0.25),
-    (20, "foxhills", "11:12", 105.0, 80, 0.48),
+    (10, "work", "09:05", 7.2, 85, 0.25),
+    (20, "mall", "11:12", 105.0, 80, 0.48),
     (22, "work", "09:02", 7.2, 85, 0.25),
 ]
 
