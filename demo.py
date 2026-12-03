@@ -2,22 +2,25 @@
 """Generate fictional demo data for Wattson.
 
 Usage:
-    python demo.py [--out demo-data]
+    python demo.py [--out demo-data] [--days 30]
 
-Builds a 10-day fictional driving history for a Demo R2 based in Venice,
-Los Angeles (Rivian Space Venice as home base), runs the real derive +
+Builds a 30-day fictional driving history for a Demo R2 based in Culver
+City, Los Angeles (Culver City Hall as home base), runs the real derive +
 report pipeline on it, and writes a dashboard stamped with a demo banner.
 
-All data is synthetic. No Rivian account needed. Place names are real;
-the driver and the history are fictional.
+Drives follow real road routes (demo_routes.json, fetched once from the
+public OSRM router) on a weekday-commute itinerary with Westside outings,
+a Thanksgiving drive to Pasadena, home charging, workplace AC charging
+and one DC fast charge. All data is synthetic. No Rivian account needed.
+Place names are real; the driver and the history are fictional.
 """
 
 import argparse
+import json
 import math
 import os
 import random
 import sys
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -26,86 +29,71 @@ from zoneinfo import ZoneInfo
 # Fictional setting
 # ---------------------------------------------------------------------------
 TZ = ZoneInfo("America/Los_Angeles")
-HOME_KEY = "home"
 VEHICLE = "Demo R2"
+HERE = Path(__file__).resolve().parent
+_routes_doc = json.loads((HERE / "demo_routes.json").read_text())
+PLACES = {k: tuple(v) for k, v in _routes_doc["places"].items()}
+ROUTES = _routes_doc["routes"]
 
-# (label, lat, lon) — geocoded Oct 2026 via Nominatim. Places are real;
-# the driver and history are fictional.
-PLACES = {
-    "home": ("Home", 33.99202, -118.47159),
-    "antico_vinaio": ("All'Antico Vinaio", 34.06365, -118.30879),
-    "cafe_gratitude": ("Cafe Gratitude", 33.99801, -118.47378),
-    "whole_foods_venice": ("Whole Foods Venice", 34.00124, -118.46974),
-    "sm_pier": ("Santa Monica Pier", 34.00890, -118.49740),
-    "lobster_sm": ("The Lobster", 34.00608, -118.49146),
-    "urth_sm": ("Urth Caffe Santa Monica", 34.00473, -118.48631),
-    "disneyland": ("Disneyland", 33.81365, -117.91974),
-    "newport_beach": ("Balboa Pier", 33.60000, -117.90041),
-    "fashion_island": ("Fashion Island", 33.61604, -117.87548),
-    "ran_oc": ("Rivian Adventure Network", 33.64000, -117.86000),
-    "griffith": ("Griffith Observatory", 34.11822, -118.30029),
-    "kanomwaan": ("Kanomwaan", 34.10218, -118.30550),
-    "getty": ("Getty Center", 34.07702, -118.47401),
-    "shin_sushi": ("Shin Sushi", 34.15876, -118.49426),
-    "ranch_99": ("99 Ranch Market", 34.05605, -118.44186),
-    "lax": ("LAX", 33.94217, -118.42136),
-    "century_city": ("Westfield Century City", 34.05891, -118.41935),
-    "erewhon_bh": ("Erewhon Beverly Hills", 34.06911, -118.40136),
-    "grove": ("The Grove", 34.07260, -118.35835),
-    "antico_nuovo": ("Antico Nuovo", 34.07632, -118.31070),
-    "lacma": ("LACMA", 34.06374, -118.35894),
-    "pink_wall": ("Paul Smith Pink Wall", 34.08076, -118.38959),
-    "lucky_tiki": ("The Lucky Tiki", 34.08984, -118.37545),
-    "urth_melrose": ("Urth Caffe Melrose", 34.08207, -118.37885),
-    "camarillo_outlets": ("Camarillo Premium Outlets", 34.21562, -119.06461),
-    "institution_ale": ("Institution Ale Co.", 34.21645, -119.01936),
-    "conejo_garden": ("Conejo Valley Botanic Garden", 34.19172, -118.88545),
-}
-
-# Itinerary: each day is a list of (place_key, dwell_minutes).
-# Drives are inferred between consecutive stops. Day 4's ran_oc is a
-# charging stop (handled specially).
-ITINERARY = [
-    # Day 1: Venice errands
-    [("home", 0), ("antico_vinaio", 70), ("cafe_gratitude", 35),
-     ("whole_foods_venice", 50), ("home", 0)],
-    # Day 2: Santa Monica
-    [("home", 0), ("sm_pier", 90), ("lobster_sm", 70), ("urth_sm", 30),
-     ("home", 0)],
-    # Day 3: Disneyland
-    [("home", 0), ("disneyland", 480), ("home", 0)],
-    # Day 4: Newport Beach + RAN fast charge
-    [("home", 0), ("newport_beach", 120), ("fashion_island", 90),
-     ("ran_oc", -1), ("home", 0)],
-    # Day 5: Griffith hike
-    [("home", 0), ("griffith", 150), ("kanomwaan", 30), ("home", 0)],
-    # Day 6: Getty + Valley
-    [("home", 0), ("getty", 150), ("shin_sushi", 75), ("ranch_99", 40),
-     ("home", 0)],
-    # Day 7: LAX dropoff + Century City
-    [("home", 0), ("lax", 20), ("century_city", 120), ("erewhon_bh", 35),
-     ("home", 0)],
-    # Day 8: Grove + dinner (afternoon start)
-    [("home", 0), ("grove", 120), ("antico_nuovo", 100), ("home", 0)],
-    # Day 9: Museums + WeHo
-    [("home", 0), ("lacma", 120), ("pink_wall", 20), ("lucky_tiki", 45),
-     ("urth_melrose", 30), ("home", 0)],
-    # Day 10: Camarillo outlets
-    [("home", 0), ("camarillo_outlets", 150), ("institution_ale", 60),
-     ("conejo_garden", 60), ("home", 0)],
+# 30-day itinerary: each day is a list of (departure "HH:MM", route key).
+# Day 1 is a Monday; the window is anchored to end near yesterday.
+COMMUTE = [("08:3{}", "home-work"), ("17:5{}", "work-home")]
+GROCERY_COMMUTE = [("08:3{}", "home-work"), ("17:4{}", "work-tj"), ("18:2{}", "tj-home")]
+PLAN = [
+    GROCERY_COMMUTE,                                            # Mon
+    COMMUTE,
+    [("07:10", "home-overlook"), ("08:25", "overlook-home")],
+    COMMUTE + [("19:30", "home-steps"), ("21:40", "steps-home")],
+    [("08:28", "home-work"), ("16:50", "work-home")],
+    [("10:15", "home-pier"), ("13:20", "pier-abbot"), ("15:40", "abbot-home")],  # Sat
+    [("11:05", "home-costco"), ("12:20", "costco-home")],       # Sun
+    GROCERY_COMMUTE,
+    COMMUTE,
+    [],                                                         # holiday, parked
+    COMMUTE,
+    COMMUTE + [("19:05", "home-century"), ("22:10", "century-home")],
+    [("10:30", "home-getty"), ("14:45", "getty-home")],
+    [],                                                         # Sun, parked
+    COMMUTE,
+    [("06:10", "home-lax"), ("06:58", "lax-home")]
+    + [("08:4{}", "home-work"), ("18:1{}", "work-home")],
+    [("07:30", "home-hahn"), ("08:40", "hahn-home")],
+    COMMUTE + [("19:20", "home-steps"), ("21:15", "steps-home")],
+    [("08:25", "home-work"), ("16:40", "work-home")],
+    [("16:10", "home-griffith"), ("19:30", "griffith-home")],   # Sat
+    [("11:00", "home-foxhills"), ("12:40", "foxhills-home")],   # Sun
+    GROCERY_COMMUTE,
+    COMMUTE,
+    [("10:00", "home-costco"), ("11:15", "costco-home")],
+    [("13:30", "home-pasadena"), ("20:45", "pasadena-home")],   # Thanksgiving
+    [],                                                         # day after, parked
+    [("12:10", "home-sofi"), ("16:30", "sofi-home")],           # Sat
+    [("08:00", "home-overlook"), ("09:20", "overlook-home")],   # Sun
+    COMMUTE,
+    GROCERY_COMMUTE,
+]
+# Short hops (coffee, pharmacy) on these day indexes: (drives, total miles).
+ERRANDS = {2: (2, 1.4), 16: (1, 0.8), 23: (3, 2.1), 27: (1, 0.6)}
+# Nights to skip home charging on (day indexes), so the next day's away
+# charge is a real top-up instead of a no-op: after the Griffith day the
+# driver forgets to plug in, then DC fast charges at the mall on Sunday.
+SKIP_HOME_CHARGE_NIGHTS = {19}
+# Away-from-home charging: (day index, place key, start "HH:MM", kW, target %, $/kWh).
+AWAY_CHARGES = [
+    (11, "work", "09:05", 7.2, 85, 0.25),
+    (20, "foxhills", "11:12", 105.0, 80, 0.48),
+    (22, "work", "09:02", 7.2, 85, 0.25),
 ]
 
-DAY_START_HOUR = {8: 14}  # day 8 (0-indexed) starts at 2pm for dinner
-
-# Nights to skip home charging on (0-indexed) so overnight drain shows.
-DRAIN_NIGHTS = {1, 4, 7}
-
 # Physics (plausible R2 figures)
-WH_PER_MI = 320.0
 USABLE_KWH = 87.9
 HOME_KW = 11.0
 CHARGE_TARGET = 90.0
+HOME_BELOW = 66.0  # plug in overnight when the evening level is under this
 RATED_RANGE_MI = 336.0
+MI_PER_PCT = 3.36
+START_SOC = 65.4
+START_ODO_MI = 938.0
 
 
 def haversine_mi(a, b):
@@ -116,16 +104,26 @@ def haversine_mi(a, b):
     return 2 * 3958.8 * math.asin(math.sqrt(h))
 
 
+def planned_miles(days):
+    total = 0.0
+    for d in range(days):
+        for _, key in PLAN[d % len(PLAN)]:
+            total += ROUTES[key]["miles"] * 1.02
+        total += ERRANDS.get(d % len(PLAN), (0, 0.0))[1]
+    return total
+
+
 class Sim:
     """Generates synthetic snapshots, tracking SoC/odometer/time."""
 
     def __init__(self, start_ts):
         self.ts = start_ts
-        self.soc = 90.0
-        self.odo_m = 943 * 1609.344
+        self.soc = START_SOC
+        self.odo_m = START_ODO_MI * 1609.344
         self.lat, self.lon = PLACES["home"][1], PLACES["home"][2]
+        self.place = "home"
         self.snaps = []
-        self.rng = random.Random(42)
+        self.rng = random.Random(2026)
         self.day_index = 0
         # Drive mode persists like the real car; trips aggregate every
         # distinct mode seen, so a mid-drive switch shows as "Everyday + X".
@@ -157,114 +155,151 @@ class Sim:
             "drive_mode": self.drive_mode,
         })
 
-    def drive_to(self, key, mode_switch=None):
-        """Drive to a place. mode_switch=(fraction, mode) changes drive mode
-        partway through, e.g. (0.5, "offroad") for the second half."""
-        label, tlat, tlon = PLACES[key]
-        dist = haversine_mi((self.lat, self.lon), (tlat, tlon))
-        if dist < 0.05:
-            return
-        speed = 52 if dist > 15 else 27
-        dur = dist / speed * 3600
-        steps = max(2, int(dur / 120))
-        flat, flon = self.lat, self.lon
-        for i in range(1, steps + 1):
-            f = i / steps
-            if mode_switch and f >= mode_switch[0]:
-                self.drive_mode = mode_switch[1]
-            # Slight route wobble so maps don't look laser-straight
-            wob = math.sin(f * math.pi) * 0.004
-            self.lat = flat + (tlat - flat) * f + wob * self.rng.uniform(-1, 1)
-            self.lon = flon + (tlon - flon) * f + wob * self.rng.uniform(-1, 1)
-            mi_step = dist / steps
+    def label(self):
+        return PLACES[self.place][0]
+
+    def drive_route(self, key):
+        """Drive a road route, emitting snapshots about every 2 minutes."""
+        route = ROUTES[key]
+        path = route["path"]
+        dest = key.split("-")[1]
+        start_dt = datetime.fromtimestamp(self.ts, tz=TZ)
+        hour = start_dt.hour
+        rush = 1.45 if (7 <= hour <= 9 or 16 <= hour <= 19) else 1.15
+        duration = route["seconds"] * rush * self.rng.uniform(0.95, 1.12)
+        miles = route["miles"] * self.rng.uniform(1.0, 1.04)
+        temp = (57 + 14 * math.sin(math.pi * (hour - 7) / 13)
+                - (4 if self.day_index >= 22 else 0) + self.rng.uniform(-2, 2))
+        wh = (self.rng.uniform(300, 335) + (18 if miles > 6 else 0)
+              + max(0.0, 60 - temp) * 1.5)
+        # Cumulative distance along the path, scaled to the drive's miles.
+        cum = [0.0]
+        for i in range(1, len(path)):
+            cum.append(cum[-1] + haversine_mi(path[i - 1], path[i]))
+        total = cum[-1] or miles
+        scale = miles / total
+        steps = max(2, int(duration / 120))
+        prev_mi = 0.0
+        for s in range(1, steps + 1):
+            f = s / steps
+            if key == "home-griffith" and f >= 0.5:
+                # Showcase: switch to Offroad halfway up to the
+                # observatory, so one trip card reads "Everyday + Offroad".
+                self.drive_mode = "offroad"
+            target = f * total
+            j = next(i for i in range(1, len(cum)) if cum[i] >= target)
+            seg = (target - cum[j - 1]) / max(cum[j] - cum[j - 1], 1e-9)
+            self.lat = path[j - 1][0] + (path[j][0] - path[j - 1][0]) * seg
+            self.lon = path[j - 1][1] + (path[j][1] - path[j - 1][1]) * seg
+            mi_now = target * scale
+            mi_step = mi_now - prev_mi
+            prev_mi = mi_now
             self.odo_m += mi_step * 1609.344
-            self.soc -= mi_step * WH_PER_MI / 1000 / USABLE_KWH * 100
-            self.ts += dur / steps
-            self.emit(gear="D", speed=speed * self.rng.uniform(0.85, 1.1))
-        self.lat, self.lon = tlat, tlon
+            self.soc -= mi_step * wh / 1000 / USABLE_KWH * 100
+            self.ts += duration / steps
+            speed = miles / (duration / 3600) * self.rng.uniform(0.85, 1.1)
+            self.emit(gear="D", speed=speed)
+        self.lat, self.lon = PLACES[dest][1], PLACES[dest][2]
+        self.place = dest
+        self.drive_mode = "everyday"
         # Parked arrival snapshot
-        self.emit(gear="P", geo_label=label)
+        self.emit(gear="P", geo_label=self.label())
 
-    def dwell(self, minutes, label):
-        if minutes <= 0:
-            return
-        # Mid-dwell heartbeats: car is asleep by now (arrival was awake).
-        # 10-min cadence keeps gaps under the 15-min unknown threshold.
-        elapsed = 0
-        while elapsed + 10 < minutes:
-            self.ts += 10 * 60
-            elapsed += 10
-            self.emit(gear="P", geo_label=label, cloud_online=0)
-        self.ts += (minutes - elapsed) * 60
-        # Departure snapshot: trip bracket lands at drive start.
-        self.emit(gear="P", geo_label=label, cloud_online=1)
+    def dwell_until(self, ts):
+        """Parked heartbeats (asleep) until ts, then a departure snapshot."""
+        while self.ts + 600 < ts:
+            self.ts += 600
+            self.soc -= 0.012  # vampire drain while parked
+            self.emit(gear="P", geo_label=self.label(), cloud_online=0)
+        if ts > self.ts:
+            self.ts = ts
+        self.emit(gear="P", geo_label=self.label(), cloud_online=1)
 
-    def charge_home(self):
-        need = CHARGE_TARGET - self.soc
-        if need <= 0.5:
-            return 0.0
+    def errand_hops(self, drives, total_miles):
+        """Short hops near home; each bracket stays under the trip gate."""
+        per = total_miles / drives
+        # A point about `per` miles northeast of home.
+        dlat = per / 69.0 * 0.7
+        dlon = per / 55.0 * 0.7
+        out_lat = PLACES["home"][1] + dlat
+        out_lon = PLACES["home"][2] + dlon
+        for n in range(drives):
+            loop = (n == drives - 1 and drives % 2 == 1 and n > 0) or drives == 1
+            dur = per / 18 * 3600  # ~18 mph around town
+            steps = 3
+            for s in range(1, steps + 1):
+                f = s / steps
+                if loop:
+                    # Out and back without parking: a small loop.
+                    ang = f * math.pi
+                    self.lat = PLACES["home"][1] + dlat * math.sin(ang)
+                    self.lon = PLACES["home"][2] + dlon * f
+                elif n % 2 == 0:
+                    self.lat = PLACES["home"][1] + dlat * f
+                    self.lon = PLACES["home"][2] + dlon * f
+                else:
+                    self.lat = out_lat - dlat * f
+                    self.lon = out_lon - dlon * f
+                self.odo_m += per / steps * 1609.344
+                self.soc -= per / steps * 330 / 1000 / USABLE_KWH * 100
+                self.ts += dur / steps
+                self.emit(gear="D", speed=18 * self.rng.uniform(0.85, 1.1))
+            if loop or n % 2 == 1:
+                self.lat, self.lon = PLACES["home"][1], PLACES["home"][2]
+                self.place = "home"
+            else:
+                self.lat, self.lon = out_lat, out_lon
+            self.emit(gear="P", geo_label=self.label())
+            if n < drives - 1:
+                # A few minutes parked (coffee stop), then the next hop.
+                self.ts += 360
+                self.emit(gear="P", geo_label=self.label(), cloud_online=1)
+
+    def charge(self, kw, target, label, taper=False):
+        """Charge at the current place. Returns kWh added (wall side)."""
+        need = target - self.soc
+        if need < 3.0:
+            return 0.0  # skip trivial top-ups; they make silly ledger rows
+        # Pre-charge dip so the session splits cleanly from the parked tail.
+        self.soc -= 0.08
+        self.emit(gear="P", geo_label=label, cloud_online=0)
+        need = target - self.soc
         kwh = need / 100 * USABLE_KWH
-        dur_s = kwh / HOME_KW * 3600
-        steps = max(2, int(dur_s / 300))
-        for i in range(1, steps + 1):
-            self.soc = min(self.soc + need / steps, CHARGE_TARGET)
-            self.ts += dur_s / steps
-            done = (i == steps) or self.soc >= CHARGE_TARGET
-            self.emit(gear="P",
-                      charger_state="charging_complete" if done else "charging",
-                      power_kw=HOME_KW if not done else 0,
-                      geo_label="Home")
-            if done:
-                break
-        return kwh
-
-    def charge_dcfc(self, minutes=25, cap=85.0):
-        # Tapered DC fast charge: 150 kW -> 60 kW, stops at cap.
-        total_s = minutes * 60
-        steps = max(2, int(total_s / 120))
-        kwh_added = 0.0
+        hours = kwh / kw * (1.35 if taper else 1.03)
+        dur_s = hours * 3600
+        steps = max(2, int(dur_s / (120 if taper else 300)))
+        soc_start = self.soc
         for i in range(1, steps + 1):
             f = i / steps
-            kw = 150 - (150 - 60) * f
-            kwh_step = kw * (total_s / steps) / 3600
-            if self.soc + kwh_step / USABLE_KWH * 100 >= cap:
-                kwh_step = max(0.0, (cap - self.soc) / 100 * USABLE_KWH)
-            kwh_added += kwh_step
-            self.soc = min(self.soc + kwh_step / USABLE_KWH * 100, cap)
-            self.ts += total_s / steps
-            done = (i == steps) or self.soc >= cap
+            self.soc = min(soc_start + need * f, target)
+            self.ts += dur_s / steps
+            done = (i == steps) or self.soc >= target
+            power = kw * (1 - 0.45 * f) if taper else kw
             self.emit(gear="P",
                       charger_state="charging_complete" if done else "charging",
-                      power_kw=round(kw if not done else 0, 1),
-                      geo_label="Rivian Adventure Network")
+                      power_kw=round(power if not done else 0, 1),
+                      geo_label=label)
             if done:
                 break
-        return kwh_added
+        return kwh * (1.03 if taper else 1.07)
 
-    def overnight(self, charge=True):
+    def overnight(self, charge):
         # Park until 11pm, optionally charge, then sleep till 7am.
         dt = datetime.fromtimestamp(self.ts, tz=TZ)
         bed = dt.replace(hour=23, minute=0, second=0)
         if bed < dt:
             bed += timedelta(days=1)
-        # Parked snapshots until bedtime: first awake, then asleep.
         first = True
         while self.ts < bed.timestamp():
             self.ts = min(self.ts + 600, bed.timestamp())
             if not first:
-                self.soc -= 0.008
+                self.soc -= 0.012
             self.emit(gear="P", geo_label="Home",
                       cloud_online=1 if first else 0)
             first = False
-        # Pre-charge dip snapshot so the charge session splits from the
-        # parked tail (derive splits on >0.05% SoC drops).
-        if charge:
-            self.soc -= 0.08
-            self.emit(gear="P", geo_label="Home", cloud_online=0)
         kwh = 0.0
         if charge:
-            kwh = self.charge_home()
-        # Sleep till 7am with vampire drain (~0.07%/hr, ~1.5mi/night)
+            kwh = self.charge(HOME_KW, CHARGE_TARGET, "Home")
         wake = (bed + timedelta(hours=8)).timestamp()
         while self.ts < wake:
             self.ts = min(self.ts + 600, wake)
@@ -273,59 +308,61 @@ class Sim:
         return kwh
 
 
-def build(out_dir: Path, days: int):
-    # 10-day window ending yesterday, so the demo always looks fresh.
+def at(day_start_ts, hhmm):
+    dt = datetime.fromtimestamp(day_start_ts, tz=TZ)
+    h, m = map(int, hhmm.split(":"))
+    return dt.replace(hour=h, minute=m, second=0).timestamp()
+
+
+def build(days):
+    # Anchor day 1 to a Monday so commutes land on weekdays; the window
+    # ends within the last week, and main() freshens the final timestamp.
     today = datetime.now(tz=TZ).date()
     start_day = today - timedelta(days=days)
-    sim = Sim(datetime(start_day.year, start_day.month, start_day.day, 9, 0,
+    start_day -= timedelta(days=start_day.weekday())
+    sim = Sim(datetime(start_day.year, start_day.month, start_day.day, 7, 0,
                        tzinfo=TZ).timestamp())
+    sim.emit(gear="P", geo_label="Home", cloud_online=0)
 
     total_kwh_home = 0.0
-    total_kwh_dcfc = 0.0
+    total_kwh_away = 0.0
     for d in range(days):
         sim.day_index = d
-        if d > 0:
-            # Wake at 7am is already set; jump to day start hour
-            pass
-        day_plan = ITINERARY[d % len(ITINERARY)]
-        start_h = DAY_START_HOUR.get(d, 9)
-        dt = datetime.fromtimestamp(sim.ts, tz=TZ)
-        morning = dt.replace(hour=start_h, minute=0, second=0)
-        if morning.timestamp() > sim.ts:
-            sim.ts = morning.timestamp()
-            sim.emit(gear="P", geo_label="Home", cloud_online=0)
-        for key, dwell_min in day_plan:
-            if key == "ran_oc":
-                # Special: DC fast charge stop
-                sim.drive_to(key)
-                total_kwh_dcfc += sim.charge_dcfc(25)
-                continue
-            if key != "home" or sim.ts > 0:  # always drive (even home->first stop)
-                # Skip zero-distance "drive" from home at day start
-                _, plat, plon = PLACES[key]
-                if haversine_mi((sim.lat, sim.lon), (plat, plon)) > 0.05:
-                    if key == "griffith":
-                        # Showcase: switch to Offroad halfway up to the
-                        # observatory, so one trip card reads
-                        # "Everyday + Offroad".
-                        sim.drive_to(key, mode_switch=(0.5, "offroad"))
-                    else:
-                        sim.drive_to(key)
-                    sim.drive_mode = "everyday"
-            if dwell_min > 0:
-                sim.dwell(dwell_min, PLACES[key][0])
-        # Night
-        charge = d not in DRAIN_NIGHTS
+        plan = PLAN[d % len(PLAN)]
+        day_start = sim.ts
+        away = {place: (hhmm, kw, target, rate)
+                for (dd, place, hhmm, kw, target, rate) in AWAY_CHARGES
+                if dd == d % len(PLAN)}
+        for hhmm, key in plan:
+            depart = at(day_start, hhmm.format(sim.rng.randint(0, 9)))
+            depart += sim.rng.randint(0, 50)
+            sim.dwell_until(depart)
+            sim.drive_route(key)
+            place = key.split("-")[1]
+            if place in away:
+                start_hhmm, kw, target, rate = away.pop(place)
+                sim.dwell_until(max(sim.ts + 180, at(day_start, start_hhmm)))
+                total_kwh_away += sim.charge(
+                    kw, target, PLACES[place][0], taper=kw >= 50)
+        errand = ERRANDS.get(d % len(PLAN))
+        if errand and sim.place == "home":
+            sim.dwell_until(at(day_start, "15:10"))
+            sim.errand_hops(*errand)
+        # Evening: plug in when the level is low or tomorrow needs it.
+        tomorrow_miles = sum(ROUTES[k]["miles"]
+                             for _, k in PLAN[(d + 1) % len(PLAN)])
+        charge = (sim.soc < HOME_BELOW or sim.soc - tomorrow_miles / MI_PER_PCT < 40) \
+            and d % len(PLAN) not in SKIP_HOME_CHARGE_NIGHTS
         total_kwh_home += sim.overnight(charge=charge)
         print(f"day {d + 1}: {len(sim.snaps)} snaps, soc={sim.soc:.1f}%")
 
-    return sim, total_kwh_home, total_kwh_dcfc
+    return sim, total_kwh_home, total_kwh_away
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="demo-data")
-    ap.add_argument("--days", type=int, default=10)
+    ap.add_argument("--days", type=int, default=30)
     args = ap.parse_args()
 
     out = Path(args.out)
@@ -341,7 +378,8 @@ def main():
     os.environ["RIVIAN_VEHICLE_NAME"] = VEHICLE
     os.environ["WATTSON_TIMEZONE"] = "America/Los_Angeles"
     os.environ["WATTSON_DEMO"] = "1"
-    os.environ["WATTSON_DEMO_LIFETIME_MI"] = "1035"
+    os.environ["WATTSON_DEMO_LIFETIME_MI"] = str(
+        round(START_ODO_MI + planned_miles(args.days)))
     # Pinned demo gas price: no network scraping during demo generation.
     os.environ["WATTSON_GAS_PRICE"] = "4.89"
     os.environ["RIVIAN_REPORT_PATH"] = str(out / "www" / "rivian-dashboard.html")
@@ -351,7 +389,7 @@ def main():
         if f.exists():
             f.unlink()
 
-    sim, kwh_home, kwh_dcfc = build(out, args.days)
+    sim, kwh_home, kwh_away = build(args.days)
 
     from db import connect, init
     init()
@@ -373,8 +411,8 @@ def main():
     print(f"derived: {len(trips)} trips, {len(drains)} drains, "
           f"{len(charges)} charges, {len(errands)} errand days")
 
-    # Demo DC fast-charge cost, so the fuel-savings card shows a priced
-    # DC session alongside the home sessions. Prices live in the
+    # Demo away-charge costs, so the fuel-savings card shows priced
+    # sessions alongside the home sessions. Prices live in the
     # annotation table, not on the derived charge rows.
     with connect() as con:
         import time as _time
@@ -383,6 +421,12 @@ def main():
             " user_cost_per_kwh, updated_ts)"
             " SELECT start_ts, 0.48, ? FROM charges"
             " WHERE charge_type = 'DC fast'",
+            (int(_time.time()),))
+        con.execute(
+            "INSERT OR IGNORE INTO charge_prices (start_ts,"
+            " user_cost_per_kwh, updated_ts)"
+            " SELECT start_ts, 0.25, ? FROM charges"
+            " WHERE label = 'Work'",
             (int(_time.time()),))
 
     # Freshen the latest snapshot timestamp so the demo shows a recent
@@ -393,21 +437,28 @@ def main():
             "UPDATE snapshots SET ts = ? WHERE ts = (SELECT MAX(ts) FROM snapshots)",
             (int(_time.time()) - 180,))
 
-    # Synthetic tire reading (bar, as the car reports it), so the demo
-    # dashboard's Tires tile is populated: all four in the normal range
-    # (about 41.5 to 42.8 PSI), all statuses OK.
+    # Synthetic tire readings (bar, as the car reports it), so the demo
+    # dashboard's Tires tile is populated: all four in the normal range,
+    # all statuses OK, with a little day-to-day variation.
     import tires as _tires
+    readings = [
+        (4, {"tirePressureFrontLeft": 2.88, "tirePressureFrontRight": 2.86,
+             "tirePressureRearLeft": 2.93, "tirePressureRearRight": 2.85}),
+        (17, {"tirePressureFrontLeft": 2.91, "tirePressureFrontRight": 2.87,
+              "tirePressureRearLeft": 2.94, "tirePressureRearRight": 2.88}),
+        (None, {"tirePressureFrontLeft": 2.90, "tirePressureFrontRight": 2.88,
+                "tirePressureRearLeft": 2.95, "tirePressureRearRight": 2.86}),
+    ]
+    first_ts = sim.snaps[0]["ts"]
     with connect() as con:
-        _tires.store_and_evaluate(con, {
-            "tirePressureFrontLeft": 2.90,
-            "tirePressureStatusFrontLeft": "OK",
-            "tirePressureFrontRight": 2.88,
-            "tirePressureStatusFrontRight": "OK",
-            "tirePressureRearLeft": 2.95,
-            "tirePressureStatusRearLeft": "OK",
-            "tirePressureRearRight": 2.86,
-            "tirePressureStatusRearRight": "OK",
-        }, now=int(_time.time()) - 180)
+        for day, pressures in readings:
+            payload = {}
+            for k, v in pressures.items():
+                payload[k] = v
+                payload[k.replace("tirePressure", "tirePressureStatus")] = "OK"
+            now = (int(_time.time()) - 180 if day is None
+                   else first_ts + day * 86400 + 3600)
+            _tires.store_and_evaluate(con, payload, now=now)
 
     from report import generate
     generate()
@@ -415,10 +466,9 @@ def main():
     miles = sum(t["miles"] or 0 for t in trips)
     print(f"\ndemo complete: {miles:.0f} miles, {len(trips)} trips, "
           f"{len(charges)} charges "
-          f"(home {kwh_home:.0f} kWh, DCFC {kwh_dcfc:.0f} kWh)")
+          f"(home {kwh_home:.0f} kWh, away {kwh_away:.0f} kWh)")
     print(f"dashboard: {out / 'www' / 'rivian-dashboard.html'}")
 
 
 if __name__ == "__main__":
     main()
-
