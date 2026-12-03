@@ -3,6 +3,10 @@
 __pycache__
 .venv
 .env
+.token_key
+tokens.enc
+.tokens.enc.lock
+.wattson-secret-*
 data/
 www/
 README.md

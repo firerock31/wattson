@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
+RUN mkdir -m 0700 /run/wattson-credentials
 
 # Dependencies first for better layer caching.
 COPY requirements.txt ./

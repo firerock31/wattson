@@ -13,11 +13,12 @@ services:
     environment:
       RIVIAN_DB_PATH: /data/rivian.db
       RIVIAN_TOKENS_PATH: /data/tokens.enc
-      RIVIAN_TOKEN_KEY_PATH: /data/.token_key
+      RIVIAN_TOKEN_KEY_PATH: /run/wattson-credentials/token_key
       RIVIAN_REPORT_PATH: /app/www/rivian-dashboard.html
       WATTSON_GAS_CACHE: /data/gas_price_history.json
     volumes:
       - ./data:/data
+      - rivian-credentials:/run/wattson-credentials
       - ./www:/app/www
       - ./assets:/app/assets:ro
       - ./static:/app/static:ro
@@ -29,12 +30,13 @@ services:
     environment:
       RIVIAN_DB_PATH: /data/rivian.db
       RIVIAN_TOKENS_PATH: /data/tokens.enc
-      RIVIAN_TOKEN_KEY_PATH: /data/.token_key
+      RIVIAN_TOKEN_KEY_PATH: /run/wattson-credentials/token_key
       RIVIAN_REPORT_PATH: /app/www/rivian-dashboard.html
       WATTSON_API_HOST: 0.0.0.0
       WATTSON_GAS_CACHE: /data/gas_price_history.json
     volumes:
       - ./data:/data
+      - rivian-credentials:/run/wattson-credentials:ro
       - ./www:/app/www
       - ./assets:/app/assets:ro
       - ./static:/app/static:ro
@@ -52,3 +54,6 @@ services:
     depends_on:
       - tracker
       - api
+
+volumes:
+  rivian-credentials:

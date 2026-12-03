@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Security
+- Store the Rivian session encryption key outside the project and token
+  directories. Native installs use the OS credential store by default, and
+  Docker Compose uses a dedicated volume. Existing installs can move their
+  key with `auth.py --migrate-key` and keep their Rivian session.
+- Redact Rivian API errors that can carry session headers before they reach
+  the logs or navigation status.
+
 ## [0.10.0] - 2026-11-13
 ### Added
 - Phantom drain chart: short ranges now draw a one-row timeline
