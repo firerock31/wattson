@@ -7,8 +7,10 @@ ONLY the encrypted session tokens. The password is never written to disk.
 Run this with the account owner present - it needs the password and possibly
 an OTP code from their email.
 """
+import argparse
 import asyncio
 import getpass
+from pathlib import Path
 
 import aiohttp
 from rivian import Rivian
@@ -21,8 +23,14 @@ from rivian.exceptions import (
     RivianUnauthenticated,
 )
 
-from config import FLAG_REAUTH, TOKENS_PATH
-from crypto import seal, write_private
+from config import FLAG_REAUTH
+from crypto import (
+    TokenStorageError,
+    check_token_storage,
+    legacy_key_path,
+    migrate_key,
+    save_tokens,
+)
 
 
 LOCKED_MESSAGE = (
@@ -101,6 +109,7 @@ def build_tokens(email: str, user_session_token: str, vehicle: dict) -> dict:
 
 
 async def main() -> None:
+    check_token_storage()
     email = input("Rivian account email: ").strip()
     password = getpass.getpass("Rivian password (used once, never stored): ")
 
@@ -133,10 +142,30 @@ async def main() -> None:
 
         tokens = build_tokens(email, client._user_session_token, vehicle)
 
-    write_private(TOKENS_PATH, seal(tokens))
+    save_tokens(tokens)
     FLAG_REAUTH.unlink(missing_ok=True)   # resume polling after a successful re-link
     print("Vehicle linked. Encrypted tokens saved.")
 
 
+def cli() -> None:
+    parser = argparse.ArgumentParser(description="Link Wattson to a Rivian account.")
+    parser.add_argument(
+        "--migrate-key", nargs="?", type=Path, const=legacy_key_path(),
+        metavar="OLD_KEY_PATH",
+        help="move an existing key out of the token directory without signing in again",
+    )
+    args = parser.parse_args()
+    try:
+        if args.migrate_key is None:
+            asyncio.run(main())
+        else:
+            migrate_key(args.migrate_key)
+            print("Wattson key moved. The existing Rivian session was preserved.")
+    except (RivianApiException, aiohttp.ClientError):
+        raise SystemExit("Could not finish linking with Rivian. Try again later.") from None
+    except (TokenStorageError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    cli()

@@ -34,6 +34,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from riv import redact_rivian_errors
+
 TRIP_INFO_RVM = "navigation.navigation_service.trip_info"
 TARGET_SOC = 20.0  # arrival charge the car's planner aims for
 
@@ -179,6 +181,7 @@ async def _saved_places_async() -> list[dict]:
         await _close(client)
 
 
+@redact_rivian_errors("Could not load saved places from Rivian.")
 def saved_places() -> list[dict]:
     return asyncio.run(_saved_places_async())
 
@@ -332,6 +335,7 @@ async def _plan_async(client, vehicle_id, origin, stops, soc) -> dict:
     }
 
 
+@redact_rivian_errors("Rivian could not plan the route.")
 def plan(place: dict, round_trip: bool, home: dict | None,
          origin: dict, soc: float) -> dict:
     stops = [place] + ([home] if round_trip and home else [])
@@ -749,8 +753,9 @@ def start_send_job(place: dict, mode: str, round_trip: bool,
 
     def run():
         try:
-            route = asyncio.run(_send_and_confirm_async(
-                place, mode, round_trip, home, origin, job))
+            with redact_rivian_errors("Rivian could not send the destination. Try again."):
+                route = asyncio.run(_send_and_confirm_async(
+                    place, mode, round_trip, home, origin, job))
             with _JOBS_LOCK:
                 if route:
                     job["state"] = "confirmed"
@@ -766,7 +771,7 @@ def start_send_job(place: dict, mode: str, round_trip: bool,
                     job["state"] = "failed"
                     job["error"] = ("The car never confirmed the route. "
                                     "It may not have received the send.")
-        except Exception as exc:  # surfaced to the dashboard as-is
+        except Exception as exc:
             with _JOBS_LOCK:
                 if job.get("cloud_accepted"):
                     # An accepted send does not un-happen because a

@@ -13,8 +13,8 @@ overnight. The app shows none of that.
 So I built this. It was supposed to be a small weekend thing. It was not.
 
 Along the way I figured out how Rivian's unofficial API works, how to poll a
-car without keeping it awake, and how to not be careless with credentials (encrypted tokens only, your
-password never touches disk). There
+car without keeping it awake, and how to store its session credentials. Wattson
+encrypts the session, stores the key separately, and never saves your password. There
 were bugs, rewrites, and one very confusing stretch where my overnight drain
 numbers made no sense at all.
 
@@ -102,8 +102,8 @@ docker compose run --rm tracker python auth.py
 ```
 
 Enter your Rivian email and password when prompted, then the OTP code Rivian
-texts you. Only encrypted session tokens are stored; your password is never
-written to disk.
+sends you if required. Wattson writes the encrypted session to `data/tokens.enc`
+and keeps its key in a separate Docker volume. Your password is never saved.
 
 Then start it:
 
@@ -119,6 +119,46 @@ and your phone. Free, five minutes, no port forwarding. Or put it behind a
 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
 at something like `wattson.example.com`, but set a dashboard password
 first (see below).
+
+## Upgrading credential storage
+
+Earlier installs stored `.token_key` beside `tokens.enc`. The key was
+owner-only by default, but a copy of both files could expose the session.
+After updating the code, move the key before restarting Wattson. For Docker
+Compose, run these commands from the same checkout with the same Compose project
+name.
+
+```bash
+docker compose stop tracker api
+docker compose build tracker api
+docker compose run --rm --no-deps tracker python auth.py --migrate-key
+docker compose up -d
+```
+
+The migration verifies the existing session and the destination key before
+removing the old key. It keeps the current Rivian session and requires no
+sign-in. If the old key was at a custom location, pass its path after
+`--migrate-key` as seen by the process running the command. Keep the
+`rivian-credentials` volume across updates. `docker compose down -v` removes
+it, and you will need to link the account again.
+
+For a native install on macOS or desktop Linux, install the updated
+requirements and run `python auth.py --migrate-key` under the same OS account
+that runs Wattson. Wattson uses macOS Keychain or the Linux Secret Service.
+The running app needs access to that user's unlocked credential store. On a
+headless native install, set `RIVIAN_TOKEN_KEY_PATH` to a file in a private
+directory outside the checkout and outside the token directory, then run the
+same migration. If you previously set that variable to the old key location,
+update it first and pass the old path to `--migrate-key`.
+
+Separating the key protects copies of the project and data folder. Wattson's
+runtime, sufficiently privileged host users, and Docker administrators can
+still access the session. Migration keeps the same key and session. If the
+old key or a session token may have been copied, contact Rivian about
+invalidating the session, then re-link with a fresh encryption key. The
+linker generates a fresh key when the configured credential store has no
+Wattson key. The dashboard password and home coordinates in `.env`, and the
+location history in the database, are separate from this key.
 
 ## Exposing the dashboard
 

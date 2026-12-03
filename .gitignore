@@ -14,7 +14,9 @@ assets/*.webp
 *.db-wal
 *.db-shm
 tokens.enc
+.tokens.enc.lock
 .token_key
+.wattson-secret-*
 *.log
 *.pid
 *heartbeat*

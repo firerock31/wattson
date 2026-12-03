@@ -371,7 +371,6 @@ def main():
     # Environment BEFORE importing wattson modules (config reads at import).
     os.environ["RIVIAN_DB_PATH"] = str(out / "rivian.db")
     os.environ["RIVIAN_TOKENS_PATH"] = str(out / "tokens.enc")
-    os.environ["RIVIAN_TOKEN_KEY_PATH"] = str(out / ".token_key")
     os.environ["RIVIAN_HOME_LAT"] = str(PLACES["home"][1])
     os.environ["RIVIAN_HOME_LON"] = str(PLACES["home"][2])
     os.environ["RIVIAN_HOME_KWH_RATE"] = "0.30"

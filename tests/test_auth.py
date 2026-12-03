@@ -1,4 +1,6 @@
+import traceback
 import unittest
+from unittest import mock
 
 from rivian.exceptions import (
     RivianApiException,
@@ -12,6 +14,7 @@ from rivian.exceptions import (
 from rivian import Rivian
 
 from auth import authenticate, build_tokens, get_current_user, validate_otp
+import riv
 
 
 class FakeResponse:
@@ -309,6 +312,20 @@ class TokenPayloadTests(unittest.TestCase):
 
         self.assertEqual(tokens["vehicle_id"], "vehicle-id")
         self.assertEqual(tokens["model"], "R2")
+
+
+class RivianErrorTests(unittest.TestCase):
+    def test_polling_traceback_does_not_expose_rivian_headers(self):
+        failure = RivianApiException(200, {}, {"U-Sess": "synthetic-session"}, {})
+        with mock.patch.object(riv, "TOKENS_PATH") as path, mock.patch.object(
+            riv, "unseal", return_value={"vehicle_id": "id", "user_session_token": "synthetic-session"},
+        ), mock.patch.object(riv, "_fetch", side_effect=failure):
+            path.read_bytes.return_value = b"encrypted"
+            with self.assertRaisesRegex(RuntimeError, "Could not fetch vehicle state") as error:
+                riv.fetch_state()
+
+        self.assertNotIn("synthetic-session", "".join(traceback.format_exception(error.exception)))
+        self.assertTrue(error.exception.__suppress_context__)
 
 
 if __name__ == "__main__":

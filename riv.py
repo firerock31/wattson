@@ -5,11 +5,13 @@ NEVER stored - it is used once during `auth.py` and discarded.
 """
 import asyncio
 import time
+from contextlib import contextmanager
 from datetime import datetime
 
 import aiohttp
 import rivian.rivian as _rivmod
 from rivian import Rivian
+from rivian.exceptions import RivianApiException, RivianUnauthenticated
 
 import governor
 from config import PROPS, TOKENS_PATH
@@ -24,6 +26,15 @@ class NeedsReauth(Exception):
     """Raised when Rivian rejects our session tokens."""
 
 
+@contextmanager
+def redact_rivian_errors(message: str):
+    """Keep request headers and payloads out of logs and dashboard errors."""
+    try:
+        yield
+    except (RivianApiException, aiohttp.ClientError):
+        raise RuntimeError(message) from None
+
+
 def _val(state: dict, name: str):
     node = state.get(name)
     if isinstance(node, dict):
@@ -32,6 +43,8 @@ def _val(state: dict, name: str):
 
 
 def _is_unauthenticated(exc: BaseException) -> bool:
+    if isinstance(exc, RivianUnauthenticated):
+        return True
     blob = repr(exc)
     for attr in ("args",):
         try:
@@ -54,7 +67,7 @@ async def _fetch(vehicle_id: str, user_session_token: str) -> dict:
                 resp = await client.get_vehicle_state(vehicle_id, PROPS)
         except Exception as exc:
             if _is_unauthenticated(exc):
-                raise NeedsReauth() from exc
+                raise NeedsReauth() from None
             raise
         if getattr(resp, "status", None) == 429:
             retry = None
@@ -68,6 +81,7 @@ async def _fetch(vehicle_id: str, user_session_token: str) -> dict:
         return data["data"]["vehicleState"]
 
 
+@redact_rivian_errors("Could not fetch vehicle state from Rivian.")
 def fetch_state() -> tuple[dict, dict]:
     """Return (normalized snapshot, raw API payload) from the Rivian API."""
     tokens = unseal(TOKENS_PATH.read_bytes())

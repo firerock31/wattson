@@ -13,6 +13,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
+from rivian.exceptions import RivianApiException
+
 import api
 import config
 import db
@@ -859,6 +861,21 @@ class SendJobSentTests(unittest.TestCase):
             job = self._wait_until_not_sending(job_id)
         self.assertEqual(job["state"], "failed")
         self.assertEqual(job["error"], "cloud rejected")
+
+    def test_rivian_send_error_does_not_expose_session_headers(self):
+        failure = RivianApiException(200, {}, {"U-Sess": "synthetic-session"}, {})
+        with mock.patch.dict(nav._JOBS, {}, clear=True), mock.patch.object(
+            nav, "_send_and_confirm_async", side_effect=failure,
+        ):
+            job_id = nav.start_send_job(
+                {"name": "B", "lat": 34.1, "lon": -118.1},
+                "trip", False, None, {"lat": 34.0, "lon": -118.0})
+            self._wait_until_not_sending(job_id)
+            job = nav.job_status(job_id)
+
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(job["error"], "Rivian could not send the destination. Try again.")
+        self.assertNotIn("synthetic-session", json.dumps(job))
 
 
 class JsSentTests(unittest.TestCase):

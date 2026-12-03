@@ -6,7 +6,8 @@ from zoneinfo import ZoneInfo
 BASE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("RIVIAN_DB_PATH", BASE / "rivian.db"))
 TOKENS_PATH = Path(os.environ.get("RIVIAN_TOKENS_PATH", BASE / "tokens.enc"))
-KEY_PATH = Path(os.environ.get("RIVIAN_TOKEN_KEY_PATH", BASE / ".token_key"))
+_key_path = os.environ.get("RIVIAN_TOKEN_KEY_PATH")
+KEY_PATH = Path(_key_path) if _key_path else None
 STATE_PATH = BASE / "poller_state.json"
 FLAG_REAUTH = BASE / "NEEDS_REAUTH"
 # When a drive is expected, a watch file with an "until" epoch can be
