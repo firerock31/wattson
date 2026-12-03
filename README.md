@@ -3,6 +3,12 @@
 **Rivian Gary watches your Rivian. Wattson knows it.**
 A friendly dashboard for your Rivian. Easy to read, useful, and free.
 
+> [!IMPORTANT]
+> If your install still keeps `.token_key` beside `tokens.enc`,
+> [move the Rivian session key](#upgrading-credential-storage) before restarting
+> after this update. Before enabling remote access, read the
+> [self-hosting security guide](#self-hosting-security).
+
 ## Why this exists
 
 I drive a Rivian R2. Love the car. But Rivian doesn't keep drive history, so
@@ -92,6 +98,7 @@ small VPS) and [Docker](https://docs.docker.com/get-docker/).
 git clone https://github.com/firerock31/wattson.git
 cd wattson
 cp .env.example .env
+chmod 600 .env
 # Edit .env: add your home coordinates and electricity rate
 ```
 
@@ -114,11 +121,21 @@ docker compose up -d
 Open **http://localhost:8080**. The first poll takes a few minutes; the
 dashboard builds itself after that.
 
-Want it on your phone? Put [Tailscale](https://tailscale.com/) on the machine
-and your phone. Free, five minutes, no port forwarding. Or put it behind a
-[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
-at something like `wattson.example.com`, but set a dashboard password
-first (see below).
+## Self-hosting security
+
+- **Keep the dashboard private.** Keep Docker Compose bound to `127.0.0.1`.
+  To reach Wattson from your own devices, use a private connection such as
+  Tailscale Serve. [Tailscale's private Docker guide](https://tailscale.com/docs/solutions/host-private-server-docker)
+- **Turn on the dashboard login before enabling remote access.** Generate a
+  unique password for Wattson and store it in `WATTSON_DASHBOARD_TOKEN`. If you
+  use a public hostname, use HTTPS and require sign-in at the proxy or tunnel
+  as well. [Wattson login setup](#exposing-the-dashboard) · [Cloudflare Access setup](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+- **Keep files and backups private.** On Unix hosts, use `chmod 600 .env`
+  to protect your settings. Keep `.env`, `data/`, `www/`, and backups out of
+  public repos and shared folders. They can contain credentials, home
+  coordinates, and trip history. Encrypt backups you store off the host. Use
+  the [synthetic demo](#try-the-demo-no-rivian-account-needed) to share a public
+  example.
 
 ## Upgrading credential storage
 
@@ -162,10 +179,10 @@ location history in the database, are separate from this key.
 
 ## Exposing the dashboard
 
-Out of the box the dashboard has no login, because it's meant for
-localhost or a private network. Before you expose it to the internet,
-add a password to `.env` (compose reads the file literally, so generate
-the value in your shell):
+The dashboard login is off by default. Before enabling remote access,
+generate a password for this dashboard and store it in `.env`. For first-time
+setup, run the command below. To rotate an existing password, generate a fresh
+value with `openssl rand -hex 24` and replace the existing entry in `.env`.
 
 ```bash
 echo "WATTSON_DASHBOARD_TOKEN=$(openssl rand -hex 24)" >> .env
