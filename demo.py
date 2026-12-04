@@ -39,7 +39,8 @@ PLACES = {k: tuple(v) for k, v in _routes_doc["places"].items()}
 ROUTES = _routes_doc["routes"]
 
 # 30-day itinerary: each day is a list of (departure "HH:MM", route key).
-# Day 1 is a Monday; the window is anchored to end near yesterday.
+# Day 1 is a Monday; plan_day() repeats it by weekday past day 30, so the
+# history can run right up to yesterday.
 COMMUTE = [("08:3{}", "home-work"), ("17:5{}", "work-home")]
 GROCERY_COMMUTE = [("08:3{}", "home-work"), ("17:4{}", "work-tj"), ("18:2{}", "tj-home")]
 PLAN = [
@@ -116,12 +117,33 @@ def haversine_mi(a, b):
     return 2 * 3958.8 * math.asin(math.sqrt(h))
 
 
+def plan_day(d):
+    """The PLAN index for simulated day d (day 0 is a Monday).
+
+    Past the end of PLAN, repeat its first four weeks, so every day keeps
+    its weekday: commutes still land on weekdays.
+    """
+    return d if d < len(PLAN) else d % 28
+
+
+def demo_window(days, now):
+    """(first Monday, number of days) for a history that ends just before now.
+
+    Each simulated day runs from 07:00 to 07:00 the next morning, so the
+    last one is yesterday, or the day before when it is not yet 07:00.
+    """
+    last = now.date() - timedelta(days=1 if now.hour >= 7 else 2)
+    first = last - timedelta(days=days - 1)
+    first -= timedelta(days=first.weekday())
+    return first, (last - first).days + 1
+
+
 def planned_miles(days):
     total = 0.0
     for d in range(days):
-        for _, key in PLAN[d % len(PLAN)]:
+        for _, key in PLAN[plan_day(d)]:
             total += ROUTES[key]["miles"] * 1.02
-        total += ERRANDS.get(d % len(PLAN), (0, 0.0))[1]
+        total += ERRANDS.get(plan_day(d), (0, 0.0))[1]
     return total
 
 
@@ -326,12 +348,10 @@ def at(day_start_ts, hhmm):
     return dt.replace(hour=h, minute=m, second=0).timestamp()
 
 
-def build(days):
-    # Anchor day 1 to a Monday so commutes land on weekdays; the window
-    # ends within the last week, and main() freshens the final timestamp.
-    today = datetime.now(tz=TZ).date()
-    start_day = today - timedelta(days=days)
-    start_day -= timedelta(days=start_day.weekday())
+def build(start_day, days, now):
+    # Day 1 is a Monday so commutes land on weekdays. After the last
+    # simulated night the car stays parked at home until now, so the
+    # battery chart runs right up to the latest reading.
     sim = Sim(datetime(start_day.year, start_day.month, start_day.day, 7, 0,
                        tzinfo=TZ).timestamp())
     sim.emit(gear="P", geo_label="Home", cloud_online=0)
@@ -340,11 +360,11 @@ def build(days):
     total_kwh_away = 0.0
     for d in range(days):
         sim.day_index = d
-        plan = PLAN[d % len(PLAN)]
+        plan = PLAN[plan_day(d)]
         day_start = sim.ts
         away = {place: (hhmm, kw, target, rate)
                 for (dd, place, hhmm, kw, target, rate) in AWAY_CHARGES
-                if dd == d % len(PLAN)}
+                if dd == plan_day(d)}
         for hhmm, key in plan:
             depart = at(day_start, hhmm.format(sim.rng.randint(0, 9)))
             depart += sim.rng.randint(0, 50)
@@ -356,18 +376,20 @@ def build(days):
                 sim.dwell_until(max(sim.ts + 180, at(day_start, start_hhmm)))
                 total_kwh_away += sim.charge(
                     kw, target, PLACES[place][0], taper=kw >= 50)
-        errand = ERRANDS.get(d % len(PLAN))
+        errand = ERRANDS.get(plan_day(d))
         if errand and sim.place == "home":
             sim.dwell_until(at(day_start, "15:10"))
             sim.errand_hops(*errand)
         # Evening: plug in when the level is low or tomorrow needs it.
         tomorrow_miles = sum(ROUTES[k]["miles"]
-                             for _, k in PLAN[(d + 1) % len(PLAN)])
+                             for _, k in PLAN[plan_day(d + 1)])
         charge = (sim.soc < HOME_BELOW or sim.soc - tomorrow_miles / MI_PER_PCT < 40) \
-            and d % len(PLAN) not in SKIP_HOME_CHARGE_NIGHTS
+            and plan_day(d) not in SKIP_HOME_CHARGE_NIGHTS
         total_kwh_home += sim.overnight(charge=charge)
         print(f"day {d + 1}: {len(sim.snaps)} snaps, soc={sim.soc:.1f}%")
 
+    # The latest reading is three minutes old, like a recent poll.
+    sim.dwell_until(now.timestamp() - 180)
     return sim, total_kwh_home, total_kwh_away
 
 
@@ -376,6 +398,8 @@ def main():
     ap.add_argument("--out", default="demo-data")
     ap.add_argument("--days", type=int, default=30)
     args = ap.parse_args()
+    now = datetime.now(tz=TZ)
+    start_day, days = demo_window(args.days, now)
 
     out = Path(args.out)
     (out / "www").mkdir(parents=True, exist_ok=True)
@@ -391,7 +415,7 @@ def main():
     os.environ["WATTSON_TIMEZONE"] = "America/Los_Angeles"
     os.environ["WATTSON_DEMO"] = "1"
     os.environ["WATTSON_DEMO_LIFETIME_MI"] = str(
-        round(START_ODO_MI + planned_miles(args.days)))
+        round(START_ODO_MI + planned_miles(days)))
     # Pinned demo gas price: no network scraping during demo generation.
     os.environ["WATTSON_GAS_PRICE"] = "4.89"
     # Classic lives at classic/ in the static demo; Studio is the home page.
@@ -402,7 +426,7 @@ def main():
         if f.exists():
             f.unlink()
 
-    sim, kwh_home, kwh_away = build(args.days)
+    sim, kwh_home, kwh_away = build(start_day, days, now)
 
     from db import connect, init
     init()
@@ -442,14 +466,6 @@ def main():
             " WHERE label = 'Work'",
             (int(_time.time()),))
 
-    # Freshen the latest snapshot timestamp so the demo shows a recent
-    # "last poll" time instead of the synthetic data's fixed end time.
-    import time as _time
-    with connect() as con:
-        con.execute(
-            "UPDATE snapshots SET ts = ? WHERE ts = (SELECT MAX(ts) FROM snapshots)",
-            (int(_time.time()) - 180,))
-
     # Synthetic tire readings (bar, as the car reports it), so the demo
     # dashboard's Tires tile is populated: all four in the normal range,
     # all statuses OK, with a little day-to-day variation.
@@ -469,9 +485,9 @@ def main():
             for k, v in pressures.items():
                 payload[k] = v
                 payload[k.replace("tirePressure", "tirePressureStatus")] = "OK"
-            now = (int(_time.time()) - 180 if day is None
-                   else first_ts + day * 86400 + 3600)
-            _tires.store_and_evaluate(con, payload, now=now)
+            reading_ts = (int(now.timestamp()) - 180 if day is None
+                          else first_ts + day * 86400 + 3600)
+            _tires.store_and_evaluate(con, payload, now=reading_ts)
 
     from report import generate
     generate()
