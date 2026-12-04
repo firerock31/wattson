@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.11.0] - 2026-12-03
+### Added
+- Wattson Studio, a new interactive home screen. A 3D Rivian R2 you can
+  orbit, zoom, and tap: the wheels open tire pressure, the hood opens energy
+  and range, the windshield sends a destination, and the cargo area opens
+  your drives. The home screen keeps to the essentials (range, battery,
+  tires, a battery chart, and your latest day), and details open one step
+  away in a side panel.
+- Daily activity in Studio: a 7- or 30-day list, a map of each day's drives,
+  and a month calendar marking days with driving and charging.
+- Charging history in Studio with period and place filters and session
+  costs. It opens on the latest period that has sessions.
+- Three looks for Studio (3D Studio, Cel Shade, Neon Wireframe) and the
+  eight R2 paint colors, remembered per browser.
+- Send destination from Studio, with separate states for "Rivian accepted"
+  and "the car confirmed", and a prompt before replacing an active route.
+- `python demo.py` now builds both dashboards: Studio at `demo-data/www/`
+  and Classic at `demo-data/www/classic/`.
+
+### Changed
+- Wattson Studio is the home page. The original dashboard, now called
+  Wattson Classic, is at `/classic`; `rivian-dashboard.html` links keep
+  working. Each dashboard links to the other.
+- `report.py` publishes Studio after each Classic build. A Studio export
+  failure is logged and never stops Classic from building.
+
 ### Security
 - Store the Rivian session encryption key outside the project and token
   directories. Native installs use the OS credential store by default, and

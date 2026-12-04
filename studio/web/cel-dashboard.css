@@ -1,0 +1,236 @@
+:root[data-theme="cel"] {
+  --ink: #192833;
+  --muted: #4d5354;
+  --stroke: #b9b19d;
+  --surface: #fff7e2;
+  --accent: #a4371f;
+  --cel-paper: #f2e6cb;
+  --cel-blue: #a9ced0;
+  --cel-deep: #265363;
+  --cel-amber: #b55428;
+  color: var(--ink);
+  background: var(--cel-paper);
+
+  & .shell {
+    background:
+      linear-gradient(154deg, #dbcbaa 0 22%, transparent 22%),
+      var(--cel-paper);
+  }
+  & .rail {
+    background: var(--ink);
+    border-inline-end: 3px solid #bd8e5a;
+  }
+  & .rail-btn { color: #e9d9ad; border-radius: 4px; }
+  & .rail-btn:is(:hover, .current) {
+    color: var(--ink);
+    background: #f5c573;
+    box-shadow: 2px 2px 0 #080f14;
+  }
+  & .rail-btn.current:before { background: #f5c573; }
+
+  & :is(.stage, .instrument, .card) {
+    border: 2px solid var(--ink);
+    border-radius: 6px 11px 5px 9px;
+    box-shadow: 4px 4px 0 var(--ink);
+  }
+  & .stage {
+    /* Keep the viewer's content box the same size in every theme. */
+    border-width: 1px;
+    box-shadow: inset 0 0 0 1px var(--ink), 4px 4px 0 var(--ink);
+    background:
+      radial-gradient(circle at center, #28404b2e 0 0.55px, transparent 0.85px) 0 0 / 6px 6px,
+      linear-gradient(152deg, #c5e0db 0 56%, #9fc5c6 56% 78%, #86b1b9 78%);
+  }
+  & .stage::before { background: none; }
+  & .stage::after {
+    height: 4px;
+    background: repeating-linear-gradient(112deg, var(--ink) 0 1px, transparent 2px 8px);
+    opacity: 0.38;
+  }
+  & .stage h1 {
+    font-weight: 850;
+    letter-spacing: -0.055em;
+    text-shadow: 1px 1px #e7f5e9;
+  }
+  & :is(.eyebrow, .vehicle-name) { color: var(--ink); }
+  & .accent-line {
+    height: 3px;
+    background: var(--accent);
+    transform: skewX(-25deg);
+  }
+  & :is(.vehicle-status, .view-tools) {
+    background: var(--surface);
+    border: 1px solid var(--ink);
+    border-radius: 4px;
+    box-shadow: 2px 2px 0 var(--ink);
+  }
+  & .vehicle-status:before {
+    border: 1px solid var(--ink);
+    background: #8bc4ac;
+  }
+  & .view-tools > .tool-div { background: #a29b86; }
+  & .view-tools :is(select, button):hover { background: #efdcb4; }
+  & .pin::before { border-color: var(--surface); box-shadow: 0 0 0 2px var(--ink); }
+  & .pin:is(:hover, :focus-visible)::before { border-color: #f5c573; }
+  & .pin span { background: var(--ink); color: var(--surface); }
+
+  & .instrument {
+    color: var(--surface);
+    background: linear-gradient(152deg, #2c6070 0 55%, var(--cel-deep) 55% 76%, #204653 76%);
+  }
+  & .instrument-title,
+  & .instrument-title i { color: #f7d691; }
+  & .instrument-title::after {
+    content: "";
+    flex: 1;
+    height: 8px;
+    margin-inline-start: 6px;
+    background: repeating-linear-gradient(120deg, #f7d691 0 1px, transparent 1px 5px);
+    opacity: 0.6;
+  }
+  & .range-button {
+    margin-top: auto;
+    margin-bottom: 17px;
+  }
+  & .instrument-label { color: #f5e3b6; }
+  & .range-number strong {
+    color: #fff6dc;
+    font-weight: 800;
+    text-shadow: 3px 3px 0 var(--ink);
+  }
+  & .range-number small { color: #f5e3b6; }
+  & :is(.charge-label, .spec-row, .spec-row b) { color: var(--surface); }
+  & .spec-row { border-color: #a9ced06b; }
+  & .charge-track { gap: 2px; height: 8px; }
+  & .charge-track i { border-radius: 0; background: #192833; }
+  & .charge-track i.on::before { background: #f3c674; }
+  & :is(.send-button, .primary) {
+    background: #f3c674;
+    color: var(--ink);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    box-shadow: 2px 2px 0 var(--ink);
+  }
+  & :is(.send-button, .primary):hover { background: #ffda8b; }
+  & .instrument :is(button, [tabindex]):focus-visible { outline-color: #fff1bd; }
+
+  & .card { background: var(--surface); }
+  & .card-heading {
+    padding-bottom: 12px;
+    border-bottom: 2px solid var(--ink);
+  }
+  & :is(.card h2, .detail-inner h2) { font-weight: 760; }
+  & .card .eyebrow { color: var(--accent); }
+  & .text-action { color: var(--cel-deep); border-color: currentColor; font-weight: 650; }
+  & :is(.battery-readout strong, .measure) { color: var(--ink); font-weight: 750; }
+  & :is(.battery-readout > span, .chart-caption, .empty) { color: var(--muted); }
+  & .energy .chart-caption { border-color: var(--stroke); }
+  & .chart text { fill: var(--muted); }
+  & .chart-gridline { stroke: #c6bdab; }
+  & .chart-fill stop { stop-color: #81adb4; }
+  & .chart-fill stop:first-child { stop-opacity: 0.52; }
+  & .chart-fill stop:last-child { stop-opacity: 0.22; }
+  & .chart .line {
+    stroke: var(--ink);
+    stroke-width: 2.5;
+    stroke-linecap: square;
+    stroke-linejoin: bevel;
+  }
+  & .chart-point { fill: var(--cel-deep); stroke: var(--surface); }
+  & .chart [data-cursor] line { stroke: #627572; }
+  & :is(.chart .charge-window, .chart [data-cursor] circle) { fill: var(--cel-amber); }
+  & .activity .day-preview { border-top: 0; padding-top: 0; }
+  & .route-map {
+    isolation: isolate;
+    background: #b1cecb;
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+  }
+  & .route-map img {
+    filter: grayscale(1) invert(1) contrast(0.9);
+    mix-blend-mode: multiply;
+  }
+  & .route-map svg polyline { stroke: #203b4a; }
+  & .route-map svg circle { fill: #f5c573; stroke: var(--ink); }
+  & :is(.activity-row:hover strong, .log-row:hover .log-name,
+      .day-preview:hover strong, button.day-leg:hover strong) { color: var(--accent); }
+  & .log-icon {
+    color: var(--ink);
+    background: var(--cel-blue);
+    border-color: var(--ink);
+    border-radius: 4px;
+  }
+  & :is(.activity-charge, .log-icon.charge) {
+    background: #f4d1aa;
+    border-color: #b36838;
+    color: #713c22;
+  }
+
+  & dialog {
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    border-radius: 6px;
+    box-shadow: 5px 5px 0 var(--ink);
+  }
+  & dialog::backdrop { background: #19283370; }
+  & .detail-top { padding-bottom: 12px; border-bottom: 2px solid var(--ink); }
+  & .detail-inner p { color: var(--muted); }
+  & :is(.segments, .energy-switch, .paint-transition-options,
+      .mini-stat, .wheel-cell, .place, .current-charge, .activity-calendar) {
+    background: #f1e4c7;
+    border: 1px solid #a99c80;
+    border-radius: 4px;
+  }
+  & :is(.paint-menu, .style-menu) {
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+    box-shadow: 3px 3px 0 var(--ink);
+  }
+  & :is(.view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .paint-transition input:checked + span,
+      .energy-switch button[aria-pressed="true"], .activity-calendar-grid button[aria-pressed="true"],
+      .wheel-cell[aria-pressed="true"], .place.selected) {
+    background: var(--cel-blue);
+    color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--ink);
+    border-radius: 3px;
+  }
+  & .segments button { color: var(--muted); }
+  & .energy .segments button[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--surface);
+    border-radius: 2px;
+  }
+  & :is(.detail-back, .icon-button, .sub-button, .field button, .field input,
+      .charge-filters select, .charge-filters input, .day-step button[data-day-step],
+      .calendar-month-nav button) {
+    background: #f7ebcf;
+    color: var(--ink);
+    border: 1px solid var(--ink);
+    border-radius: 4px;
+  }
+  & :is(.detail-back:hover, .icon-button:hover, .sub-button:hover, .field button:hover,
+      .day-step button[data-day-step]:hover:not(:disabled), .calendar-month-nav button:hover:not(:disabled),
+      .activity-calendar-grid button:hover:not(:disabled), #activity-date:hover, #activity-date[aria-expanded="true"]) {
+    background: #e9d4a9;
+  }
+  & :is(.calendar-weekday, .calendar-legend) { color: var(--muted); }
+  & .calendar-dot.drive { background: var(--cel-deep); }
+  & .calendar-dot.charge { background: var(--cel-amber); }
+
+  @media (max-width: 760px) {
+    & .rail { border-inline-end: 0; border-top: 2px solid #bd8e5a; }
+    & .range-button { margin-top: 0; }
+    & .range-number strong { font-size: clamp(47px, 11vw, 58px); }
+  }
+  @media (max-width: 360px) {
+    & .stage h1 { font-size: 25px; gap: 7px; white-space: nowrap; }
+    & .vehicle-name { font-size: 12px; }
+    & .instrument .spec-row { grid-column: 1 / -1; }
+    & .charge-label,
+    & .charge-label > span { gap: 4px; font-size: 12px; }
+    & .card-heading { gap: 8px; }
+    & .card h2 { font-size: 21px; }
+    & .segments button { padding-inline: 6px; }
+  }
+}
