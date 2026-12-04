@@ -1,7 +1,8 @@
 # Wattson
 
-**Rivian Gary watches your Rivian. Wattson knows it.**
-A friendly dashboard for your Rivian. Easy to read, useful, and free.
+Wattson keeps an eye on your Rivian so you don't have to. It's a friendly,
+free dashboard that turns your drives, charging, and battery into something
+you'll actually enjoy checking.
 
 ## New in 0.11.0: Wattson Studio
 
