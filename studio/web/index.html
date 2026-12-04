@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#e3e5e1" />
+    <title>Wattson Studio</title>
+    <link rel="icon" href="rivian-compass.png" type="image/png" />
+    <script>
+      const page = document.documentElement;
+      // Set the saved theme before the stylesheet paints the dashboard.
+      try {
+        const savedStyle = localStorage.getItem("wattson-studio.render-style");
+        const colors = { cel: "#f2e6cb", neon: "#070d15" };
+        if (savedStyle === "cel" || savedStyle === "neon") {
+          page.dataset.theme = savedStyle;
+          document.querySelector('meta[name="theme-color"]').content = colors[savedStyle];
+        }
+      } catch {}
+      // Set the opening phase before the cards paint, and release it if startup stalls.
+      if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+        page.dataset.opening = "vehicle";
+        setTimeout(() => {
+          if (page.dataset.opening === "vehicle") delete page.dataset.opening;
+        }, 2600);
+      }
+    </script>
+    <link rel="stylesheet" href="studio.css?v=style-picker" />
+    <link rel="stylesheet" href="neon-dashboard.css?v=style-picker" />
+    <link rel="stylesheet" href="cel-dashboard.css?v=style-picker" />
+  </head>
+  <body>
+    <a href="#main" class="skip">Skip to vehicle</a>
+    <aside class="rail" aria-label="Vehicle tools">
+      <nav>
+        <button
+          class="rail-btn current"
+          data-action="home"
+          aria-label="Vehicle overview"
+          title="Vehicle overview"
+        >
+          <span class="compass-mark" aria-hidden="true"></span>
+        </button>
+        <button
+          class="rail-btn"
+          data-action="battery"
+          aria-label="Energy"
+          title="Energy"
+        >
+          <i data-icon="bolt"></i>
+        </button>
+        <button
+          class="rail-btn"
+          data-action="tires"
+          aria-label="Tires"
+          title="Tires"
+        >
+          <i data-icon="tire"></i>
+        </button>
+        <button
+          class="rail-btn"
+          data-action="nav"
+          aria-label="Navigation"
+          title="Navigation"
+        >
+          <i data-icon="navigation"></i>
+        </button>
+        <button
+          class="rail-btn"
+          data-action="history"
+          aria-label="Activity"
+          title="Activity"
+        >
+          <i data-icon="activity"></i>
+        </button>
+      </nav>
+      <button
+        class="rail-btn rail-bottom"
+        data-action="connection"
+        aria-label="Data connection"
+        title="Data connection"
+      >
+        <i data-icon="signal"></i>
+      </button>
+    </aside>
+    <div class="shell">
+      <main id="main">
+        <div class="primary-grid">
+          <section class="stage" aria-label="Interactive R2 vehicle">
+            <div class="stage-head">
+              <div>
+                <div class="eyebrow">
+                  <span class="accent-line"></span> VEHICLE EXPLORER
+                </div>
+                <h1>Rivian R2<span id="vehicle-name" class="vehicle-name"></span></h1>
+              </div>
+              <span id="car-state" class="vehicle-status">Waiting</span>
+            </div>
+            <div
+              id="viewport"
+              tabindex="0"
+              role="group"
+              aria-label="3D vehicle. Drag or use arrow keys to orbit. Use plus and minus to zoom."
+            >
+              <img
+                id="poster"
+                src="wireframe.svg?v=opening"
+                alt="Line drawing of the Rivian R2 while the 3D view loads"
+                draggable="false"
+                fetchpriority="high"
+              />
+              <div id="scene"></div>
+              <div id="hotspots"></div>
+            </div>
+            <div class="stage-footer">
+              <div class="view-tools" hidden>
+                <div class="style-picker">
+                  <button
+                    id="render-style"
+                    title="Vehicle render style"
+                    aria-expanded="false"
+                    aria-controls="style-menu"
+                  >
+                    <span class="style-dot" id="style-dot" data-style="studio"></span
+                    ><span id="style-label">3D Studio</span>
+                  </button>
+                  <div id="style-menu" class="style-menu" hidden>
+                    <div
+                      id="style-options"
+                      class="style-options"
+                      role="radiogroup"
+                      aria-label="Vehicle render style"
+                    ></div>
+                  </div>
+                </div>
+                <span class="tool-div"></span>
+                <div class="paint-picker">
+                  <button
+                    id="paint"
+                    title="Change paint colour"
+                    aria-expanded="false"
+                    aria-controls="paint-menu"
+                  >
+                    <span class="paint-dot" id="paint-dot"></span
+                    ><span id="paint-label">Catalina Cove</span>
+                  </button>
+                  <div id="paint-menu" class="paint-menu" hidden>
+                    <div
+                      id="paint-colours"
+                      class="paint-colours"
+                      role="radiogroup"
+                      aria-label="Paint colour"
+                    ></div>
+                    <fieldset class="paint-transition">
+                      <legend>Paint transition</legend>
+                      <div class="paint-transition-options">
+                        <label>
+                          <input type="radio" name="paint-transition" value="swipe" checked />
+                          <span>Swipe</span>
+                        </label>
+                        <label>
+                          <input type="radio" name="paint-transition" value="spin" />
+                          <span>Spin</span>
+                        </label>
+                      </div>
+                    </fieldset>
+                  </div>
+                </div>
+                <span class="tool-div"></span
+                ><button
+                  id="angle"
+                  title="Change camera angle"
+                  aria-label="Change camera angle"
+                >
+                  <i data-icon="camera"></i
+                  ><span id="angle-label">Perspective</span>
+                </button>
+                <span class="tool-div"></span
+                ><button id="zoom-out" aria-label="Zoom out" title="Zoom out">
+                  <i data-icon="minus"></i></button
+                ><button id="zoom-in" aria-label="Zoom in" title="Zoom in">
+                  <i data-icon="plus"></i></button
+                ><button id="reset" aria-label="Reset view" title="Reset view">
+                  <i data-icon="reset"></i>
+                </button>
+              </div>
+            </div>
+          </section>
+          <section class="instrument">
+            <div class="instrument-title">
+              <i data-icon="signal"></i><span>VEHICLE TELEMETRY</span>
+            </div>
+            <button class="range-button" data-action="battery">
+              <span class="instrument-label">Estimated range</span
+              ><span class="range-number"
+                ><strong id="range">—</strong><small>mi</small></span
+              >
+            </button>
+            <button data-action="battery" class="charge-block">
+              <span class="charge-label"
+                ><span><i data-icon="battery"></i> Battery level</span
+                ><b id="soc">—</b></span
+              ><span class="charge-track" id="charge-track"></span>
+            </button>
+            <div class="spec-row">
+              <span><i data-icon="gauge"></i> Odometer</span><b id="odo">—</b>
+            </div>
+            <button class="spec-row" data-action="tires">
+              <span><i data-icon="tire"></i> Lowest tire pressure</span
+              ><b id="tire-summary">—</b>
+            </button>
+            <button class="send-button" data-action="nav">
+              <i data-icon="navigation"></i> Send destination
+            </button>
+          </section>
+        </div>
+        <div class="secondary-grid">
+          <section class="card energy">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">ENERGY</p>
+                <h2>Battery history</h2>
+              </div>
+              <div id="period" class="segments" aria-label="History period">
+                <button data-days="1" aria-pressed="true">24h</button
+                ><button data-days="7" aria-pressed="false">7d</button
+                ><button data-days="30" aria-pressed="false">30d</button>
+              </div>
+            </div>
+            <div id="battery-readout" class="battery-readout"></div>
+            <div id="chart" class="chart"></div>
+            <p id="chart-caption" class="chart-caption"></p>
+          </section>
+          <section class="card activity">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">LOGBOOK</p>
+                <h2>Daily activity</h2>
+              </div>
+              <button data-action="history" class="text-action">
+                View all
+              </button>
+            </div>
+            <div id="activity-list"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <dialog id="detail" aria-labelledby="detail-title">
+      <div class="detail-top">
+        <span id="detail-brand" class="eyebrow"
+          ><span class="accent-line"></span> <span id="detail-brand-name">R2</span></span
+        >
+        <button type="button" id="detail-back" class="detail-back" hidden>
+          <span id="detail-back-label"></span>
+        </button>
+        <button type="button" id="close" class="icon-button" aria-label="Close details" autofocus>
+          <i data-icon="close"></i>
+        </button>
+      </div>
+      <div class="detail-inner">
+        <h2 id="detail-title"></h2>
+        <div id="detail-body"></div>
+      </div>
+    </dialog>
+    <script type="module" src="studio.js?v=wattson-0.11.0"></script>
+  </body>
+</html>

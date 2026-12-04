@@ -3,6 +3,30 @@
 **Rivian Gary watches your Rivian. Wattson knows it.**
 A friendly dashboard for your Rivian. Easy to read, useful, and free.
 
+## New in 0.11.0: Wattson Studio
+
+Wattson has a new home screen. **Wattson Studio** puts your car front and
+center as a 3D model you can spin, zoom, and tap. Tap a wheel for its tire
+pressure, the hood for battery and range, the windshield to send a
+destination, or the cargo area for your drives. The home screen shows just
+the essentials at a glance: range, battery, tires, a battery chart, and your
+latest day. Everything else waits one tap away, so it stays simple until you
+want more.
+
+- **Play with your car.** Orbit the R2, switch camera angles, try all eight
+  R2 paint colors, and pick a look: 3D Studio, hand-painted Cel Shade, or a
+  glowing Neon Wireframe. Wattson remembers your choices.
+- **Your day, on a map.** Every day gets its own map with the routes you
+  drove, plus a calendar to jump to any day in the last month.
+- **Charging history** with filters by period and place, and the cost of
+  every session.
+- **Send destination** right from the car, with a clear difference between
+  "Rivian accepted it" and "the car confirmed it."
+- **Wattson Classic is still here.** The original one-page dashboard, with
+  every chart and table, lives at `/classic`. Both read the same data.
+
+**[Try Wattson Studio in the live demo](https://www.givemeasec.com/wattson-demo/)**
+
 > [!IMPORTANT]
 > If your install still keeps `.token_key` beside `tokens.enc`,
 > [move the Rivian session key](#upgrading-credential-storage) before restarting
@@ -43,18 +67,24 @@ and DC fast charging), runs the real analysis pipeline on it, and
 writes a dashboard stamped with a demo banner. All data is synthetic;
 the places are real, the driver is not.
 
-Open `demo-data/www/rivian-dashboard.html` in a browser to click around.
-The whole `demo-data/www/` folder is a static site, so you can also
-upload it anywhere to share the demo.
+Preview it with a small local web server (Studio needs one, it won't open
+straight from the file):
+
+```bash
+python -m http.server --directory demo-data/www 8000
+```
+
+Then open **http://localhost:8000** for Wattson Studio, or
+**http://localhost:8000/classic/** for Wattson Classic. The whole
+`demo-data/www/` folder is a static site, so you can also upload it anywhere
+to share the demo.
 
 ## What it does
 
-> **New in 0.10.0: Phantom drain timeline, traffic governor, climate.**
-> Short ranges draw the drain as a real-time timeline instead of
-> bars, outbound Rivian calls are paced through a shared governor
-> that pauses on rate limits, parked periods with the climate
-> running get their own activity color, and DC cost entry now
-> saves in place.
+Wattson comes with two dashboards that read the same data. **Wattson Studio**
+(the home page) shows the essentials and lets you dig in by tapping the car.
+**Wattson Classic** (`/classic`) has the full detail on one page, including
+the fuel savings, phantom drain charts, and CSV export below.
 
 - **Send destination**, send an address, a saved place, or a pasted map
   link to the car's navigation from the dashboard, with an energy check
@@ -84,10 +114,9 @@ upload it anywhere to share the demo.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-**Phantom drain timeline, traffic governor, and climate**: short ranges draw
-the drain as a real-time timeline, outbound Rivian calls are paced through a
-shared governor that pauses on rate limits, and parked periods with the
-climate running get their own activity color (0.10.0).
+**Wattson Studio** (0.11.0), a new interactive home screen with a 3D car,
+day maps, and simpler views, plus safer storage for the Rivian session key.
+Wattson Classic stays available at `/classic`.
 
 ## Quick start
 
@@ -119,7 +148,13 @@ docker compose up -d
 ```
 
 Open **http://localhost:8080**. The first poll takes a few minutes; the
-dashboard builds itself after that.
+dashboards build themselves after that. Wattson Studio is the home page, and
+Wattson Classic is at **http://localhost:8080/classic**. Studio needs a
+browser with WebGL for the 3D car; without it, Studio shows a photo instead.
+
+**Updating an existing install?** Pull the new code, then rebuild:
+`docker compose up -d --build`. Studio appears after the next poll. Old
+bookmarks to `rivian-dashboard.html` keep working.
 
 ## Self-hosting security
 
@@ -230,7 +265,7 @@ instead of failing it, and the dashboard says so while it waits.
 | `RIVIAN_HOME_KWH_RATE` | No | Your all-in $/kWh home rate, for charging cost (default `0.30`) |
 | `RIVIAN_TIRE_TARGET_PSI` | No | Target cold tire pressure in PSI from your door-jamb placard, for Tires tile warnings (default `42`) |
 | `WATTSON_TIMEZONE` | No | IANA timezone for dashboard dates/times (default `America/Los_Angeles`) |
-| `RIVIAN_VEHICLE_NAME` | No | Dashboard display name (defaults to your Rivian account name) |
+| `RIVIAN_VEHICLE_NAME` | No | Your car's name in both dashboards (defaults to your Rivian account's vehicle name) |
 | `WATTSON_GAS_COMPARISON_MPG` | No | MPG of the gas SUV you compare against (default `25`) |
 | `WATTSON_GAS_PRICE` | No | Pin a $/gal gas price (skips the AAA scrape; demo sets this) |
 | `WATTSON_GAS_PRICE_URL` | No | AAA gas-price page (default `https://gasprices.aaa.com?state=CA`) |
@@ -245,7 +280,10 @@ hero. (Optional; the layout holds without it.)
 - `poller.py`, periodic vehicle polling and snapshot capture
 - `governor.py`, shared pacing and cooldowns for outbound Rivian calls
 - `analyze.py`, trips, charging sessions, and overnight drain detection
-- `report.py`, dashboard HTML generation
+- `report.py`, dashboard HTML generation (Wattson Classic), which also
+  publishes Wattson Studio after each build
+- `studio/`, Wattson Studio: the interactive dashboard (`studio/web/`) and
+  its data export (`studio/export.py`); see [studio/README.md](studio/README.md)
 - `auth.py`, one-time Rivian account linking
 - `geocode.py`, `weather.py`, location names and ambient temperatures
 - `gasprice.py`, AAA gas-price scraping with daily caching
@@ -282,7 +320,9 @@ it forward: keep it open, keep it fun.
 ## Credits
 
 Map tiles by [Esri](https://www.esri.com) (World Dark Gray
-Canvas). Rivian API access via the
+Canvas). Wattson Studio's 3D view uses [three.js](https://threejs.org)
+(MIT). Rivian, R2, and the Rivian logo are trademarks of Rivian; the bundled
+R2 photo is Rivian's. Wattson is not affiliated with Rivian. Rivian API access via the
 [rivian-python-client](https://pypi.org/project/rivian-python-client/)
 library (MIT). The send-destination protocol was reverse
 engineered by

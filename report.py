@@ -615,7 +615,7 @@ __STYLES__</head>
     <a href="#charging">Charging</a>
     <a href="#savings">Savings</a>
   </div>
-  <div class="nav-updated">__DEMOPILL__<span>Updated __UPDATED____POLLAGE__</span></div>
+  <div class="nav-updated">__DEMOPILL__<span>Updated __UPDATED____POLLAGE__</span><a class="studio-link" href="__STUDIO_HREF__">Studio</a></div>
 </div></nav>
 <div class="wrap">
 __GOVERNOR__
@@ -2332,6 +2332,8 @@ def generate() -> None:
         "__VEHICLE__": _esc(vehicle_name),
         "__BRAND__": _esc(brand),
         "__DEMOPILL__": demopill,
+        # Classic is served at /classic (live) or classic/ (static demo).
+        "__STUDIO_HREF__": "../" if _is_demo else "./",
         "__UPDATED__": _fmt_ts(latest.get("ts", now)),
         "__UPDATED_TS__": str(latest.get("ts", "")),
         "__POLLAGE__": ('<span id="poll-age" data-ts="' + str(latest.get("ts", "")) + '"></span>'
@@ -2383,6 +2385,19 @@ def generate() -> None:
     tmp.write_text(doc)
     os.replace(tmp, REPORT_PATH)      # visitors never see a half-written page
     print(f"report -> {REPORT_PATH}")
+    if not _is_demo:
+        _publish_studio(vehicle_name)
+
+
+def _publish_studio(vehicle_name: str) -> None:
+    """Refresh Wattson Studio beside this page. Never breaks the build:
+    Classic stays available even if Studio's export fails."""
+    try:
+        import db
+        from studio.export import publish
+        publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time())
+    except Exception as exc:
+        print(f"studio export failed: {exc}")
 
 
 def _ldt_str(day: str) -> str:

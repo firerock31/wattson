@@ -6,7 +6,10 @@ Usage:
 
 Builds a 30-day fictional driving history for a Demo R2 based in Santa
 Monica, Los Angeles (Santa Monica City Hall as home base), runs the real derive +
-report pipeline on it, and writes a dashboard stamped with a demo banner.
+report pipeline on it, and writes both dashboards stamped as demos:
+Wattson Studio at demo-data/www/ and Wattson Classic at
+demo-data/www/classic/. The folder is a static site; preview it with
+python -m http.server --directory demo-data/www 8000.
 
 Drives follow real road routes (demo_routes.json, fetched once from the
 public OSRM router) on a weekday-commute itinerary with Westside outings,
@@ -29,7 +32,7 @@ from zoneinfo import ZoneInfo
 # Fictional setting
 # ---------------------------------------------------------------------------
 TZ = ZoneInfo("America/Los_Angeles")
-VEHICLE = "Demo R2"
+VEHICLE = "Demo"
 HERE = Path(__file__).resolve().parent
 _routes_doc = json.loads((HERE / "demo_routes.json").read_text())
 PLACES = {k: tuple(v) for k, v in _routes_doc["places"].items()}
@@ -42,7 +45,7 @@ GROCERY_COMMUTE = [("08:3{}", "home-work"), ("17:4{}", "work-tj"), ("18:2{}", "t
 PLAN = [
     GROCERY_COMMUTE,                                            # Mon
     COMMUTE,
-    [("07:10", "home-overlook"), ("08:25", "overlook-home")],
+    [("07:10", "home-steps"), ("08:25", "steps-home")],
     COMMUTE + [("19:30", "home-steps"), ("21:40", "steps-home")],
     [("08:28", "home-work"), ("16:50", "work-home")],
     [("10:15", "home-pier"), ("13:20", "pier-abbot"), ("15:40", "abbot-home")],  # Sat
@@ -68,9 +71,18 @@ PLAN = [
     [("13:30", "home-pasadena"), ("20:45", "pasadena-home")],   # Thanksgiving
     [],                                                         # day after, parked
     [("12:10", "home-sofi"), ("16:30", "sofi-home")],           # Sat
-    [("08:00", "home-overlook"), ("09:20", "overlook-home")],   # Sun
+    [("08:00", "home-hahn"), ("09:20", "hahn-home")],         # Sun
     COMMUTE,
     GROCERY_COMMUTE,
+]
+# Destinations offered by the demo's simulated Send destination panel.
+DEMO_DESTINATIONS = [
+    ("Home", "Santa Monica, CA"),
+    ("Work", "Playa Vista, Los Angeles, CA"),
+    ("Santa Monica Pier", "Santa Monica, CA"),
+    ("Getty Center", "Brentwood, Los Angeles, CA"),
+    ("Griffith Observatory", "Los Feliz, Los Angeles, CA"),
+    ("Old Pasadena", "Pasadena, CA"),
 ]
 # Short hops (coffee, pharmacy) on these day indexes: (drives, total miles).
 ERRANDS = {2: (2, 1.4), 16: (1, 0.8), 23: (3, 2.1), 27: (1, 0.6)}
@@ -375,13 +387,15 @@ def main():
     os.environ["RIVIAN_HOME_LON"] = str(PLACES["home"][2])
     os.environ["RIVIAN_HOME_KWH_RATE"] = "0.30"
     os.environ["RIVIAN_VEHICLE_NAME"] = VEHICLE
+    os.environ["RIVIAN_VEHICLE_MODEL"] = "R2"
     os.environ["WATTSON_TIMEZONE"] = "America/Los_Angeles"
     os.environ["WATTSON_DEMO"] = "1"
     os.environ["WATTSON_DEMO_LIFETIME_MI"] = str(
         round(START_ODO_MI + planned_miles(args.days)))
     # Pinned demo gas price: no network scraping during demo generation.
     os.environ["WATTSON_GAS_PRICE"] = "4.89"
-    os.environ["RIVIAN_REPORT_PATH"] = str(out / "www" / "rivian-dashboard.html")
+    # Classic lives at classic/ in the static demo; Studio is the home page.
+    os.environ["RIVIAN_REPORT_PATH"] = str(out / "www" / "classic" / "index.html")
 
     # Fresh DB
     for f in [out / "rivian.db", out / "rivian.db-wal", out / "rivian.db-shm"]:
@@ -462,11 +476,23 @@ def main():
     from report import generate
     generate()
 
+    # Wattson Studio, the interactive dashboard, from the same database.
+    import db
+    from studio.export import publish
+    publish(out / "www", db.DB_PATH, VEHICLE, _time.time(), demo=dict(
+        # Sample destinations for the simulated Send destination panel.
+        places=[{"name": name, "address": address} for name, address in DEMO_DESTINATIONS],
+        # The "Preview active charge" example on the Energy panel.
+        example_charge=dict(soc=64, kw=10.8, target=90, minutes=127),
+    ))
+
     miles = sum(t["miles"] or 0 for t in trips)
     print(f"\ndemo complete: {miles:.0f} miles, {len(trips)} trips, "
           f"{len(charges)} charges "
           f"(home {kwh_home:.0f} kWh, away {kwh_away:.0f} kWh)")
-    print(f"dashboard: {out / 'www' / 'rivian-dashboard.html'}")
+    print(f"Wattson Studio: {out / 'www' / 'index.html'}")
+    print(f"Wattson Classic: {out / 'www' / 'classic' / 'index.html'}")
+    print(f"Preview: python -m http.server --directory {out / 'www'} 8000")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1474 @@
+import { applyIcons } from "./icons.js?v=viewer-qa";
+import { PAINTS, paintById } from "./paints.js";
+import { navigation } from "./navigation.js?v=wattson-0.11.0";
+
+const $ = (id) => document.getElementById(id);
+const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const fmt = (value, decimals = 0) =>
+  finite(value)
+    ? value.toLocaleString(undefined, {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      })
+    : "—";
+// Add a unit only to real values, so a missing one shows a plain dash.
+const withUnit = (text, unit) => (text === "—" ? text : text + unit);
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+// Dates show in the tracker's time zone (WATTSON_TIMEZONE), sent with the data.
+let timeZone;
+const dates = (ts, options) =>
+  finite(ts)
+    ? new Date(ts * 1000).toLocaleString(undefined, { timeZone, ...options })
+    : "Unavailable";
+const when = (ts) =>
+  dates(ts, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+const age = (ts) => {
+  if (!finite(ts)) return "Time unavailable";
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - ts) / 60));
+  return m < 1
+    ? "Just now"
+    : m < 60
+      ? m + "m ago"
+      : m < 1440
+        ? Math.floor(m / 60) + "h ago"
+        : Math.floor(m / 1440) + "d ago";
+};
+const corners = {
+  fl: "Front left",
+  fr: "Front right",
+  rl: "Rear left",
+  rr: "Rear right",
+};
+const titles = {
+  battery: "Energy & range",
+  tires: "Tire pressure",
+  nav: "Navigation",
+  history: "Daily activity",
+  connection: "Data connection",
+};
+const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const page = document.documentElement;
+const main = $("main");
+const CARD_GAP_MS = 145, CARD_RISE_MS = 380, TELEMETRY_BEAT_MS = 520;
+main.style.setProperty("--card-gap", CARD_GAP_MS + "ms");
+main.style.setProperty("--card-rise", CARD_RISE_MS + "ms");
+main.style.setProperty("--telemetry-beat", TELEMETRY_BEAT_MS + "ms");
+let telemetryCued = motion.matches, telemetryPlayed = false;
+if (!telemetryCued) main.classList.add("telemetry-pending");
+// Keep data useful if the model or its assets take longer than the opening.
+const telemetryDeadline = telemetryCued ? null : setTimeout(cueTelemetry, 1000);
+motion.addEventListener("change", () => {
+  if (motion.matches) {
+    delete page.dataset.opening;
+    startReadouts();
+  }
+});
+let state = null,
+  period = 1,
+  active = null,
+  scene = null,
+  realModel = false,
+  cameraView = 0,
+  chartId = 0;
+let events = [],
+  selectedEvent = null;
+const views = [
+  ["overview", "Perspective"],
+  ["side", "Driver side"],
+  ["front", "Front"],
+  ["rear", "Rear"],
+];
+applyIcons();
+
+function numberTo(node, value, animate) {
+  if (!finite(value)) {
+    node.textContent = "—";
+    delete node.dataset.value;
+    return;
+  }
+  const target = Math.round(value),
+    from = Number(node.dataset.value ?? target * 0.86);
+  if (node.dataset.value === String(target)) return;
+  node.dataset.value = String(target);
+  if (!animate || motion.matches || from === target) {
+    node.textContent = fmt(target);
+    return;
+  }
+  const start = performance.now();
+  const tick = (now) => {
+    if (node.dataset.value !== String(target)) return;
+    const progress = motion.matches ? 1 : Math.min(1, (now - start) / 650);
+    node.textContent = fmt(from + (target - from) * (1 - (1 - progress) ** 3));
+    if (progress < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+const digits = Array.from({ length: 10 }, (_, i) => fmt(i));
+function rollReadout(node) {
+  if (!node) return;
+  const text = node.textContent;
+  // Assistive technology reads the actual value while the decorative reel moves.
+  const accessible = document.createElement("span");
+  accessible.className = "readout-accessible";
+  accessible.textContent = text;
+  const reel = document.createElement("span");
+  reel.className = "readout-reel";
+  reel.setAttribute("aria-hidden", "true");
+  let columns = 0;
+  for (const char of text) {
+    const digit = digits.indexOf(char);
+    if (digit < 0) {
+      reel.append(char);
+      continue;
+    }
+    const slot = document.createElement("span");
+    slot.className = "readout-slot";
+    const steps = 5 + (columns++ % 3);
+    const strip = Array.from({ length: steps + 1 }, (_, i) =>
+      `<span>${digits[(digit + 10 - steps + i) % 10]}</span>`).join("");
+    slot.innerHTML = `<span class="readout-anchor">${char}</span><span class="readout-strip">${strip}</span>`;
+    reel.append(slot);
+  }
+  const entering = reel.querySelector(".readout-strip");
+  if (!entering) return;
+  const settle = () => {
+    if (reel.parentNode === node) node.textContent = text;
+  };
+  entering.addEventListener("animationend", settle, { once: true });
+  setTimeout(settle, TELEMETRY_BEAT_MS + 100);
+  node.replaceChildren(accessible, reel);
+}
+
+function cueTelemetry() {
+  if (telemetryCued || page.dataset.opening === "cards") return;
+  if (!motion.matches && page.dataset.opening === "vehicle") {
+    page.dataset.opening = "cards";
+    // Start the line, meter and digits once both telemetry cards are entering.
+    setTimeout(startReadouts, CARD_GAP_MS + 60);
+    setTimeout(() => { delete page.dataset.opening; }, CARD_RISE_MS + 2 * CARD_GAP_MS + 50);
+    return;
+  }
+  startReadouts();
+}
+
+function startReadouts() {
+  telemetryCued = true;
+  if (state) playOpeningTelemetry();
+  else main.classList.remove("telemetry-pending");
+}
+
+function playOpeningTelemetry() {
+  if (!telemetryCued || telemetryPlayed) return;
+  telemetryPlayed = true;
+  clearTimeout(telemetryDeadline);
+  if (!motion.matches) {
+    for (const id of ["range", "soc", "odo", "history-level"]) rollReadout($(id));
+    revealChartTrace();
+    main.classList.add("telemetry-entering");
+    setTimeout(() => main.classList.remove("telemetry-entering"), TELEMETRY_BEAT_MS + 40);
+  }
+  main.classList.remove("telemetry-pending");
+}
+
+function vehicleStatus(s) {
+  if (!s?.ts) return "Awaiting data";
+  if (s.charger_state === "charging_active") return "Charging";
+  if (["D", "DRIVE", "R", "REVERSE"].includes(String(s.gear).toUpperCase()))
+    return "Driving";
+  if (["P", "PARK"].includes(String(s.gear).toUpperCase())) return "Parked";
+  if (s.cloud_online === 0) return "Offline";
+  if (s.cloud_online === 1) return "Connected";
+  return "Last reported";
+}
+
+function activity() {
+  return [
+    ...(state?.trips || []).map((d) => ({ ...d, kind: "drive" })),
+    ...(state?.charges || []).map((d) => ({ ...d, kind: "charge" })),
+  ].sort((a, b) => b.end_ts - a.end_ts);
+}
+function eventName(d) {
+  return d.kind === "drive"
+    ? d.end_label
+      ? "Drive to " + d.end_label
+      : "Drive"
+    : d.label
+      ? "Charge at " + d.label
+      : "Charging session";
+}
+let dayFormat = null;
+function setTimeZone(zone) {
+  if (dayFormat && zone === timeZone) return;
+  try {
+    dayFormat = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+    });
+    timeZone = zone;
+  } catch {
+    // Unknown zone name: fall back to the browser's own time zone.
+    dayFormat = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" });
+    timeZone = undefined;
+  }
+}
+setTimeZone(undefined);
+const dayKey = (ts) => dayFormat.format(new Date(ts * 1000));
+const dayTitle = (key) => new Date(key + "T12:00:00Z").toLocaleDateString(undefined,
+  { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+const clock = (ts) => dates(ts, { hour: "numeric", minute: "2-digit" });
+let days = new Map(), selectedDay = null;
+// "View all" opens a list of calendar days; a day card opens that day.
+let historyView = "list", historyRange = 7, activityMonth = null;
+let activityListPosition = null;
+
+function activityDays() {
+  const groups = new Map();
+  function get(key) {
+    if (!groups.has(key)) groups.set(key, { key, items: [], drives: [], errand: null });
+    return groups.get(key);
+  }
+  for (const event of [...events].sort((a,b) => a.start_ts - b.start_ts)) {
+    if (event.start_ts < chartNow() - 30 * 86400 && event.kind === "charge") continue;
+    const day = get(event.day || dayKey(event.start_ts));
+    day.items.push(event);
+    if (event.kind === "drive") day.drives.push(event);
+  }
+  for (const errand of state.errands || []) get(errand.day).errand = errand;
+  return new Map([...groups].sort(([a],[b]) => b.localeCompare(a)));
+}
+
+function routeMap(day, selected) {
+  const size = state.maps?.[day.key];
+  if (!size) return "";
+  const paths = day.drives.filter(d => d.trace?.length > 1);
+  const strokes = paths.map((d) => {
+    const points = d.trace.map(p => p.join(",")).join(" ");
+    const [x,y] = d.trace[0];
+    const dim = selected && d.start_ts !== selected.start_ts;
+    return '<g opacity="' + (dim ? '.22' : '1') + '"><polyline points="' + points +
+      '"/><circle cx="' + x + '" cy="' + y + '" r="5"/></g>';
+  });
+  const src = "maps/day-" + day.key + ".jpg?v=" + Math.max(...day.drives.map(d => d.end_ts));
+  return '<figure class="route-map" style="aspect-ratio:' + size.join('/') +
+    '"><img loading="lazy" alt="" src="' + esc(src) + '"><svg role="img" aria-label="' +
+    esc(selected ? eventName(selected) : "Recorded driving routes for " + dayTitle(day.key)) +
+    '" viewBox="0 0 ' + size.join(" ") + '">' + strokes.join("") +
+    '</svg><small>© Esri &amp; contributors</small></figure>';
+}
+document.addEventListener("error", e => {
+  if (e.target.matches?.(".route-map img")) e.target.parentElement.classList.add("trace-only");
+}, true);
+
+function daySummary(day) {
+  const count = day.drives.length + (day.errand?.drives || 0);
+  if (!count) return "Charging activity";
+  const records = day.errand ? [...day.drives, day.errand] : day.drives;
+  const sum = (key) => records.every(d => finite(d[key])) ? records.reduce((n,d) => n + d[key], 0) : null;
+  const miles = sum("miles"), energy = sum("kwh_used");
+  return [count + (count === 1 ? " drive" : " drives"), finite(miles) && fmt(miles,1) + " mi",
+    finite(energy) && fmt(energy,2) + " kWh", energy > 0 && finite(miles) && fmt(miles/energy,2) + " mi/kWh"]
+    .filter(Boolean).join(" · ");
+}
+function dayPreview(day) {
+  if (!day) return '<p class="empty">No recorded activity yet.</p>';
+  return '<button class="day-preview" data-day="' + day.key + '"><strong>' + dayTitle(day.key) +
+    '</strong><span>' + daySummary(day) + '</span>' + routeMap(day) + '</button>';
+}
+const emptyDay = (key) => ({ key, items: [], drives: [], errand: null });
+const todayKey = () => dayKey(chartNow());
+const shiftKey = (key, n) => {
+  const d = new Date(key + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const firstKey = () => [...days.keys()].at(-1) || todayKey();
+const monthStart = (key) => key.slice(0, 7) + "-01";
+function shiftMonth(key, offset) {
+  const date = new Date(key + "T12:00:00Z");
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+function calendarDay(key, available) {
+  const day = days.get(key);
+  const drove = day?.drives.length || day?.errand?.drives;
+  const charged = day?.items.some((item) => item.kind === "charge");
+  const marks = [drove && "drive", charged && "charge"].filter(Boolean);
+  const label = [dayTitle(key), drove && "Driving", charged && "Charging"].filter(Boolean).join(", ");
+  return `<button type="button" id="calendar-day-${key}" data-day="${key}"
+    aria-label="${esc(label)}" aria-pressed="${key === selectedDay}"${available ? "" : " disabled"}>
+    <span>${Number(key.slice(-2))}</span>
+    <span class="calendar-dots" aria-hidden="true">${marks.map((mark) => `<i class="calendar-dot ${mark}"></i>`).join("")}</span>
+  </button>`;
+}
+
+function renderActivityCalendar() {
+  const panel = $("activity-calendar");
+  const open = Boolean(activityMonth);
+  $("activity-date").setAttribute("aria-expanded", open);
+  panel.hidden = !open;
+  if (!open) {
+    panel.replaceChildren();
+    return;
+  }
+  const first = firstKey();
+  const earliest = selectedDay < first ? selectedDay : first;
+  const today = todayKey();
+  const monthDate = new Date(activityMonth + "T12:00:00Z");
+  const title = monthDate.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
+  const nextMonth = shiftMonth(activityMonth, 1);
+  const count = Number(shiftKey(nextMonth, -1).slice(-2));
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const dates = Array.from({ length: count }, (_, index) => {
+    const key = shiftKey(activityMonth, index);
+    return calendarDay(key, key >= earliest && key <= today);
+  });
+  panel.innerHTML = `<div class="calendar-month-nav">
+    <button type="button" id="calendar-month-prev" data-month-step="-1" aria-label="Previous month"${activityMonth <= monthStart(earliest) ? " disabled" : ""}>‹</button>
+    <strong id="activity-month-label" aria-live="polite" tabindex="-1">${esc(title)}</strong>
+    <button type="button" id="calendar-month-next" data-month-step="1" aria-label="Next month"${nextMonth > today ? " disabled" : ""}>›</button>
+  </div>
+  <div class="activity-calendar-grid" role="group" aria-labelledby="activity-month-label">
+    ${weekdays.map((day) => `<span class="calendar-weekday" aria-hidden="true">${day}</span>`).join("")}
+    ${'<span aria-hidden="true"></span>'.repeat(monthDate.getUTCDay())}
+    ${dates.join("")}
+  </div>
+  <div class="calendar-legend">
+    <span><i class="calendar-dot drive" aria-hidden="true"></i>Driving</span>
+    <span><i class="calendar-dot charge" aria-hidden="true"></i>Charging</span>
+  </div>`;
+}
+
+function dayTotals(day) {
+  const miles = day.drives.reduce((n, d) => n + (finite(d.miles) ? d.miles : 0), 0) + (day.errand?.miles || 0);
+  const kwh = day.drives.reduce((n, d) => n + (finite(d.kwh_used) ? d.kwh_used : 0), 0) + (day.errand?.kwh_used || 0);
+  const count = day.drives.length + (day.errand?.drives || 0);
+  const charges = day.items.filter((d) => d.kind === "charge");
+  return { miles, kwh, count, charges };
+}
+function activityList() {
+  const span = historyRange === "all"
+    ? Math.round((Date.parse(todayKey()) - Date.parse(firstKey())) / 86400000) + 1
+    : historyRange;
+  const keys = Array.from({ length: Math.max(1, span) }, (_, i) => shiftKey(todayKey(), -i));
+  const sum = { miles: 0, kwh: 0, count: 0, charges: 0, added: 0, parked: 0 };
+  const rows = keys.map((key) => {
+    const day = days.get(key) || emptyDay(key);
+    const t = dayTotals(day);
+    sum.miles += t.miles; sum.kwh += t.kwh; sum.count += t.count;
+    sum.charges += t.charges.length;
+    sum.added += t.charges.reduce((n, c) => n + (c.kwh_added || 0), 0);
+    const charged = t.charges.length
+      ? '<span class="activity-charge"><i data-icon="bolt"></i>' +
+        esc([...new Set(t.charges.map(chargePlace))].join(", ")) + "</span>"
+      : "";
+    if (!t.count) {
+      sum.parked++;
+      return '<button class="activity-row parked" data-day="' + key + '"><span><strong>' +
+        dayTitle(key) + "</strong><small>Parked</small></span>" + charged + "</button>";
+    }
+    return '<button class="activity-row" data-day="' + key + '"><span><strong>' + dayTitle(key) +
+      "</strong><small>" + daySummary(day) + "</small></span>" + charged + "</button>";
+  });
+  const ranges = [[7, "7d"], [30, "30d"], ["all", "All"]];
+  return '<div class="activity-head"><p class="day-summary">' + dayTitle(keys.at(-1)) + " – " +
+    dayTitle(keys[0]) + '</p><div class="segments" role="group" aria-label="Activity period">' +
+    ranges.map(([v, label]) => '<button data-range="' + v + '" aria-pressed="' + (historyRange === v) + '">' +
+      label + "</button>").join("") + "</div></div>" +
+    '<div class="charge-totals">' +
+    stat("Distance", withUnit(fmt(sum.miles, 1), " mi")) +
+    stat("Drives", fmt(sum.count)) +
+    stat("Efficiency", sum.kwh > 0 ? withUnit(fmt(sum.miles / sum.kwh, 2), " mi/kWh") : "—") +
+    stat("Energy used", withUnit(fmt(sum.kwh, 1), " kWh")) +
+    stat("Charging", sum.charges + (sum.charges === 1 ? " session" : " sessions")) +
+    stat("Parked days", fmt(sum.parked)) +
+    "</div>" + rows.join("");
+}
+function dayActivity(key) {
+  const day = days.get(key) || emptyDay(key);
+  const first = firstKey(), last = todayKey();
+  const nav = '<div class="day-nav"><span class="day-step">' +
+    '<button data-day-step="-1" aria-label="Previous day"' + (key <= first ? " disabled" : "") +
+    '>‹</button><button type="button" id="activity-date" aria-expanded="false" aria-controls="activity-calendar" aria-label="Choose a date, ' +
+    esc(dayTitle(key)) + '">' + dayTitle(key) + '</button><button data-day-step="1" aria-label="Next day"' +
+    (key >= last ? " disabled" : "") + ">›</button></span></div>";
+  const rows = day.items.map(d => {
+    if (d.kind === "charge") return chargeRow(d);
+    const metrics = [withUnit(fmt(d.miles,1), " mi"), withUnit(fmt(d.kwh_used,2), " kWh"),
+      d.wh_per_mi > 0 && withUnit(fmt(1000/d.wh_per_mi,2), " mi/kWh"),
+      finite(d.avg_mph) && fmt(d.avg_mph) + " mph", finite(d.temp_f) && fmt(d.temp_f) + " °F"].filter(Boolean);
+    return '<button class="day-leg" data-event="' + events.indexOf(d) + '"><small>' +
+      clock(d.start_ts) + ' → ' + clock(d.end_ts) + ' · ' + (d.bracketed ? '≤ ' : '') +
+      fmt((d.end_ts-d.start_ts)/60) + ' min</small><strong>' +
+      esc(d.start_label || "Unknown departure") + ' → ' + esc(d.end_label || "Unknown arrival") +
+      '</strong><span>' + metrics.join(" · ") + '</span></button>';
+  }).join("");
+  const errands = day.errand ? '<div class="day-leg"><strong>Short errands</strong><span>' +
+    day.errand.drives + (day.errand.drives === 1 ? ' drive · ' : ' drives · ') + fmt(day.errand.miles,1) + ' mi · ' + fmt(day.errand.kwh_used,2) +
+    ' kWh</span></div>' : "";
+  const summary = day.drives.length || day.errand
+    ? '<p class="day-summary">' + daySummary(day) + '</p>' + routeMap(day)
+    : '<p class="day-summary">Parked all day. No drives recorded.</p>';
+  return nav + '<div id="activity-calendar" class="activity-calendar" hidden></div>' + summary + rows + errands;
+}
+function chartNow() {
+  return state?.mode === "demo" ? state.snapshot.ts : Date.now()/1000;
+}
+function render() {
+  const s = state.snapshot || {};
+  const name = state.vehicle_name || "";
+  $("vehicle-name").textContent = name;
+  $("detail-brand-name").textContent = name ? "R2 / " + name.toUpperCase() : "R2";
+  $("car-state").textContent = vehicleStatus(s);
+  numberTo($("range"), s.range_mi, telemetryPlayed);
+  $("soc").textContent = fmt(s.soc) + (finite(s.soc) ? "%" : "");
+  const charge = finite(s.soc) ? Math.max(0, Math.min(100, s.soc)) : 0;
+  $("range").closest(".range-button").style.setProperty("--charge-fraction", charge / 100);
+  $("odo").textContent = finite(s.odometer)
+    ? withUnit(fmt(s.odometer / 1609.344), " mi")
+    : "—";
+  const cellCount = 32;
+  const charged = Math.round(charge * cellCount / 100);
+  const track = $("charge-track");
+  // Spread the fill across the lit cells so it also reads at low charge.
+  track.style.setProperty("--charge-step", Math.max(0, (TELEMETRY_BEAT_MS - 65) / Math.max(1, charged - 1)) + "ms");
+  if (track.dataset.charged !== String(charged)) {
+    track.dataset.charged = String(charged);
+    track.innerHTML = Array.from({ length: cellCount }, (_, i) =>
+      `<i style="--cell:${i}"${i < charged ? ' class="on"' : ""}></i>`).join("");
+  }
+  const values = Object.values(state.tires || {}).filter(finite);
+  const hasAlert = Object.values(state.flags || {}).some((level) => level > 0);
+  $("tire-summary").textContent = hasAlert
+    ? "Check tires"
+    : values.length
+      ? fmt(Math.min(...values), 1) + " PSI"
+      : "No reading";
+  for (const [corner, name] of Object.entries(corners)) {
+    const pressure = state.tires?.[corner];
+    const reading = finite(pressure) ? fmt(pressure, 1) + " PSI" : "No reading";
+    pins[corner].querySelector("span").textContent = name + " · " + reading;
+    pins[corner].setAttribute("aria-description", reading);
+  }
+  events = activity();
+  days = activityDays();
+  const latest = [...days.values()].find(day => day.drives.length || day.errand) || days.values().next().value;
+  const preview = dayPreview(latest);
+  if (preview !== previewHtml) {
+    previewHtml = preview;
+    $("activity-list").innerHTML = preview;
+    applyIcons($("activity-list"));
+  }
+  drawChart();
+  playOpeningTelemetry();
+  const browsingCharges = active === "battery" && energyView === "ledger";
+  if (active && active !== "nav" && active !== "event" && !browsingCharges) refreshDetails();
+}
+let previewHtml = null;
+
+// Describe the focused control so the same one can be found after a redraw.
+function focusTarget(body) {
+  const el = document.activeElement;
+  if (!el || el === body || !body.contains(el)) return null;
+  if (el.id) return () => $(el.id);
+  const attrs = [...el.attributes].filter((a) => a.name.startsWith("data-"));
+  if (attrs.length) {
+    const selector = el.tagName.toLowerCase() +
+      attrs.map((a) => "[" + a.name + '="' + CSS.escape(a.value) + '"]').join("");
+    return () => body.querySelector(selector);
+  }
+  const focusable = "button, a[href], input, select, textarea, [tabindex]";
+  const index = [...body.querySelectorAll(focusable)].indexOf(el);
+  return () => body.querySelectorAll(focusable)[index];
+}
+// Redraw the open panel with new data while keeping the reader's place.
+function refreshDetails() {
+  const dialog = $("detail"), body = $("detail-body");
+  const scroll = dialog.scrollTop, find = focusTarget(body);
+  renderDetails(true);
+  dialog.scrollTop = scroll;
+  if (find) find()?.focus({ preventScroll: true });
+}
+// Keep "5m ago" style labels current when the data itself has not changed.
+function refreshAges() {
+  for (const node of document.querySelectorAll("[data-age]"))
+    node.textContent = age(Number(node.dataset.age));
+}
+
+function chartData(days) {
+  const cutoff = chartNow() - days * 86400;
+  return (state?.series || []).filter(
+    (p) => finite(p[0]) && finite(p[1]) && p[0] >= cutoff,
+  );
+}
+// The reading being inspected on each chart, kept across data refreshes.
+const chartInspect = {};
+function plot(host, days, caption) {
+  const points = chartData(days);
+  const inspecting = chartInspect[host.id] ?? null;
+  host.replaceChildren();
+  if (caption) caption.textContent = "";
+  host.onpointermove =
+    host.onkeydown =
+    host.onpointerleave =
+    host.onblur =
+      null;
+  if (!points.length) {
+    host.removeAttribute("tabindex");
+    delete chartInspect[host.id];
+    host.innerHTML = '<p class="empty">No battery readings in this period.</p>';
+    return;
+  }
+  const W = Math.max(230, host.clientWidth),
+    H = host.clientHeight || 144,
+    L = 34,
+    R = 10,
+    T = 10,
+    B = 30;
+  const values = points.map(p => p[1]);
+  const hi = Math.max(10, Math.min(
+      100,
+      Math.ceil(Math.max(...values) / 10) * 10,
+    )),
+    lo = Math.max(
+      0,
+      Math.min(
+        hi - 10,
+        Math.floor(Math.min(...values) / 10) * 10,
+      ),
+    );
+  const end = chartNow(),
+    start = end - days * 86400;
+  const x = (ts) => L + ((ts - start) / (end - start)) * (W - L - R),
+    y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+  const grouped = [];
+  let group = [];
+  for (let i = 0; i < points.length; i++) {
+    if (i && points[i][0] - points[i - 1][0] > Math.max(5400, days * 1800)) {
+      grouped.push(group);
+      group = [];
+    }
+    group.push(points[i]);
+  }
+  grouped.push(group);
+  const id = "fill-" + ++chartId;
+  let svg =
+    '<svg role="img" aria-label="Battery level over the last ' +
+    days +
+    ' days" viewBox="0 0 ' +
+    W +
+    " " +
+    H +
+    '"><defs><linearGradient id="' +
+    id +
+    '" class="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#259d68" stop-opacity=".16"/><stop offset="100%" stop-color="#259d68" stop-opacity=".015"/></linearGradient></defs>';
+  for (let n = 0; n < 3; n++) {
+    const v = lo + ((hi - lo) * n) / 2;
+    svg +=
+      '<line class="chart-gridline" x1="' +
+      L +
+      '" x2="' +
+      (W - R) +
+      '" y1="' +
+      y(v) +
+      '" y2="' +
+      y(v) +
+      '" stroke="#e1e6df"/><text x="0" y="' +
+      (y(v) + 3) +
+      '">' +
+      Math.round(v) +
+      "%</text>";
+  }
+  svg += '<g class="chart-trace">';
+  grouped.forEach((g) => {
+    const line = g
+      .map(
+        (p, i) =>
+          (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[1]).toFixed(1),
+      )
+      .join(" ");
+    svg +=
+      '<path d="' +
+      line +
+      " L" +
+      x(g.at(-1)[0]) +
+      "," +
+      (H - B) +
+      " L" +
+      x(g[0][0]) +
+      "," +
+      (H - B) +
+      'Z" fill="url(#' +
+      id +
+      ')"/><path class="line" pathLength="1" d="' +
+      line +
+      '"/>';
+    if (g.length === 1)
+      svg +=
+        '<circle class="chart-point" cx="' +
+        x(g[0][0]) +
+        '" cy="' +
+        y(g[0][1]) +
+        '" r="2" fill="#13794e"/>';
+  });
+  const last = points.at(-1);
+  svg += `<circle class="chart-point" cx="${x(last[0])}" cy="${y(last[1])}" r="3.8" fill="#13794e" stroke="white" stroke-width="1.5"/></g>`;
+  const sessions = (state?.charges || []).filter(c => c.end_ts > start && c.start_ts < end);
+  for (const c of sessions) {
+    const left = x(Math.max(start,c.start_ts)), right = x(Math.min(end,c.end_ts));
+    svg += '<rect class="charge-window" x="' + left + '" y="' + (H-B+5) +
+      '" width="' + Math.max(1,right-left) + '" height="3" rx="1.5"><title>Charging · ' +
+      esc(when(c.start_ts)) + '</title></rect>';
+  }
+  for (let i = 0; i <= 3; i++) {
+    const t = start + ((end - start) * i) / 3;
+    svg +=
+      '<text x="' +
+      x(t) +
+      '" y="' +
+      (H - 4) +
+      '" text-anchor="' +
+      (i === 0 ? "start" : i === 3 ? "end" : "middle") +
+      '">' +
+      esc(
+        dates(
+          t,
+          days === 1 ? { hour: "numeric" } : { month: "short", day: "numeric" },
+        ),
+      ) +
+      "</text>";
+  }
+  svg +=
+    '<g data-cursor visibility="hidden"><line y1="' +
+    T +
+    '" y2="' +
+    (H - B) +
+    '" stroke="#627b63" stroke-dasharray="3 3"/><circle r="4" fill="#e96830" stroke="white" stroke-width="1.5"/></g></svg>';
+  host.innerHTML = svg;
+  if (!caption) return;
+  const summary = sessions.length ? "Orange marks recorded charging sessions" : "No recorded charging sessions in this period";
+  caption.textContent = summary;
+  host.tabIndex = 0;
+  host.setAttribute(
+    "aria-label",
+    "Battery chart. Use left and right arrows to inspect readings.",
+  );
+  const cursor = host.querySelector("[data-cursor]");
+  let pos = points.length - 1;
+  const inspect = (i) => {
+    pos = Math.max(0, Math.min(i, points.length - 1));
+    const p = points[pos];
+    cursor.setAttribute("visibility", "visible");
+    cursor.setAttribute("transform", "translate(" + x(p[0]) + " 0)");
+    cursor.lastChild.setAttribute("cy", y(p[1]));
+    caption.textContent = when(p[0]) + " · " + fmt(p[1], 1) + "% charge";
+    chartInspect[host.id] = p[0];
+  };
+  host.onpointermove = (e) => {
+    const px =
+      ((e.clientX - host.getBoundingClientRect().left) / host.clientWidth) * W;
+    const t = start + ((px - L) / (W - L - R)) * (end - start);
+    let a = 0,
+      b = points.length - 1;
+    while (a < b) {
+      const m = (a + b) >> 1;
+      if (points[m][0] < t) a = m + 1;
+      else b = m;
+    }
+    inspect(a > 0 && t - points[a-1][0] < points[a][0] - t ? a-1 : a);
+  };
+  host.onpointerleave = host.onblur = () => {
+    cursor.setAttribute("visibility", "hidden");
+    caption.textContent = summary;
+    delete chartInspect[host.id];
+  };
+  host.onkeydown = (e) => {
+    if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+      e.preventDefault();
+      inspect(pos + (e.key === "ArrowRight" ? 1 : -1));
+    }
+  };
+  // A data refresh redraws the chart; put the reading being inspected back.
+  if (inspecting != null) {
+    let nearest = 0;
+    points.forEach((p, i) => {
+      if (Math.abs(p[0] - inspecting) < Math.abs(points[nearest][0] - inspecting)) nearest = i;
+    });
+    inspect(nearest);
+  }
+}
+function drawChart() {
+  const points = chartData(period), values = points.map(p => p[1]);
+  $("battery-readout").innerHTML = points.length ? '<strong><span id="history-level">' + fmt(values.at(-1),1) +
+    '</span><small>%</small></strong><span>Latest reading<br>Range ' + fmt(Math.min(...values),1) + '–' +
+    fmt(Math.max(...values),1) + '%</span>' : "";
+  plot($("chart"), period, $("chart-caption"));
+}
+function revealChartTrace() {
+  $("chart").querySelector(".chart-trace")?.classList.add("chart-trace-entering");
+}
+$("period").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  period = Number(b.dataset.days);
+  for (const el of $("period").children)
+    el.setAttribute("aria-pressed", String(el === b));
+  drawChart();
+  if (telemetryPlayed && !motion.matches) revealChartTrace();
+};
+
+const stat = (label, value) =>
+  '<div class="mini-stat"><span>' +
+  esc(label) +
+  "</span><b>" +
+  esc(value) +
+  "</b></div>";
+let energyView = "overview", exampleActive = false, eventOrigin = null;
+// period stays null until the person picks one; until then the ledger opens on
+// the most recent period that has sessions.
+const chargeFilter = { period: null, place: "", from: "", to: "", limit: 10 };
+const dollars = value => finite(value) ? "$" + fmt(value, 2) : "Unpriced";
+const cost = d => finite(d.rate) && finite(d.kwh_added) ? Math.round((d.rate * d.kwh_added + Number.EPSILON) * 100) / 100 : null;
+const chargePlace = d => d.home ? "Home" : d.label || "Unknown location";
+const overnight = d => dayKey(d.start_ts) !== dayKey(d.end_ts);
+
+function chargeRow(d) {
+  return '<button class="session-row" data-event="' + events.indexOf(d) + '"><span><strong>' +
+    esc(chargePlace(d)) + '</strong><small>' + esc(when(d.start_ts)) + (overnight(d) ? ' · Overnight' : '') +
+    '</small></span><span><b>' + dollars(cost(d)) + '</b><small>' + fmt(d.kwh_added,1) + ' kWh</small></span></button>';
+}
+
+function energySwitch() {
+  return '<div class="energy-switch" role="group" aria-label="Energy views">' +
+    [["overview","Overview"],["ledger","Charging history"]].map(([id,label]) =>
+      '<button data-energy="' + id + '" aria-pressed="' + (energyView === id) + '">' + label + '</button>').join("") + '</div>';
+}
+
+function chargeLedger() {
+  const all = events.filter(d => d.kind === "charge").sort((a,b) => b.start_ts-a.start_ts);
+  const today = dayKey(chartNow()), month = today.slice(0,7);
+  const last = new Date(month + "-01T12:00:00Z");
+  last.setUTCMonth(last.getUTCMonth()-1);
+  const lastMonth = last.toISOString().slice(0,7);
+  const opening = all.some(d => dayKey(d.start_ts).startsWith(month)) ? "This month"
+    : all.some(d => dayKey(d.start_ts).startsWith(lastMonth)) ? "Last month" : "All time";
+  const f = { ...chargeFilter, period: chargeFilter.period || opening }, custom = f.period === "Custom dates";
+  const invalid = custom && f.from && f.to && f.from > f.to;
+  const matches = all.filter(d => {
+    if (invalid || (f.place === "@away" && d.home) || (f.place.startsWith("place:") && chargePlace(d) !== f.place.slice(6))) return false;
+    const day = dayKey(d.start_ts);
+    if (custom) return (!f.from || day >= f.from) && (!f.to || day <= f.to);
+    if (f.period === "All time") return true;
+    return day.startsWith(f.period === "This month" ? month : lastMonth);
+  });
+  const options = (items, selected) => items.map(([v,label]) =>
+    '<option value="' + esc(v) + '"' + (v === selected ? " selected" : "") + '>' + esc(label) + '</option>').join("");
+  const places = [...new Set(all.map(chargePlace))].sort();
+  const filters = '<div class="charge-filters"><label>Period<select data-filter="period">' +
+    options(["This month","Last month","All time","Custom dates"].map(v=>[v,v]),f.period) +
+    '</select></label><label>Location<select data-filter="place">' +
+    options([["","All locations"],["@away","Away from home"],...places.map(v=>["place:"+v,v])],f.place) +
+    '</select></label>' + (custom ? ["from","to"].map(k=>'<label>' + (k==="from"?"From":"Through") +
+    '<input type="date" data-filter="'+k+'" value="'+esc(f[k])+'"></label>').join("") : "") + '</div>';
+  if (invalid) return filters + '<p role="status">Choose an end date on or after the start date.</p>';
+  // A missing rate means unknown cost. A recorded zero is a priced, free session.
+  const priced = matches.map(cost).filter(finite), missing = matches.length-priced.length;
+  const totalCost = priced.reduce((n,v)=>n+Math.round(v*100),0)/100;
+  const energy = matches.every(d=>finite(d.kwh_added)) ? matches.reduce((n,d)=>n+d.kwh_added,0) : null;
+  const summary = '<div class="charge-totals">' + stat("Sessions",fmt(matches.length)) + stat("Energy",withUnit(fmt(energy,1), " kWh")) +
+    stat(missing ? "Known cost" : "Total cost", priced.length || !matches.length ? dollars(totalCost) : "—") + '</div>' +
+    (missing ? '<p class="charge-note">' + missing + ' unpriced ' + (missing===1?"session":"sessions") + ' excluded from cost.</p>' : "");
+  let group = "";
+  const visible = matches.slice(0,f.limit);
+  const list = visible.map(d=>{
+    const label = dates(d.start_ts,{month:"long",year:"numeric"});
+    const heading = group === label ? "" : '<h3>'+esc(label)+'</h3>';
+    group=label;
+    return heading + chargeRow(d);
+  }).join("");
+  return filters + summary + (list || '<p class="empty">No charging sessions match these filters.</p>') +
+    (matches.length ? '<div class="charge-more"><small>' + visible.length + ' of ' + matches.length + ' shown</small>' +
+    (visible.length < matches.length ? '<button class="sub-button" data-more>Show next ' + Math.min(10,matches.length-visible.length) + '</button>' : "") + '</div>' : "");
+}
+
+function currentCharge(s) {
+  const sample = state?.mode === "demo" && exampleActive;
+  const session = sample ? state.example_charge : state?.active_charge;
+  let html = "";
+  if (session || s.charger_state === "charging_active") {
+    const c = session || {};
+    html = '<section class="current-charge"><strong>' + (sample ? "Example charging session" : "Charging now") +
+      '</strong><div class="two-stats">' + stat("Battery",withUnit(fmt(c.soc ?? s.soc,1), "%")) +
+      stat("Power",finite(c.kw) ? fmt(c.kw,1)+" kW" : "Pending reading") + '</div>' +
+      (finite(c.target) ? '<p>Target ' + withUnit(fmt(c.target), '%') +
+        (c.end ? ' · Estimated finish '+esc(c.end) : finite(c.minutes) ? ' · About '+fmt(c.minutes)+' min remaining' : '') + '</p>' : '') + '</section>';
+  }
+  return html + (state?.mode === "demo" ? '<button class="text-action example-charge" data-example>' +
+    (sample ? "Close charging example" : "Preview active charge") + '</button>' : "");
+}
+
+function detailBackLabel() {
+  if (active === "event") {
+    if (eventOrigin.panel === "history") return "Back to " + dayTitle(selectedDay);
+    return energyView === "ledger" ? "Back to charging history" : "Back to Energy & range";
+  }
+  return active === "history" && historyView === "day" ? "Back to all activity" : "";
+}
+
+function renderDetails(quiet = false) {
+  const body = $("detail-body"),
+    s = state?.snapshot || {},
+    wheel = corners[active] ? active : null;
+  const calendarFocus = document.activeElement?.closest("#activity-calendar, #activity-date")
+    ? document.activeElement.id : null;
+  const key = wheel ? "tires" : active;
+  const backLabel = detailBackLabel();
+  $("detail-back").hidden = !backLabel;
+  $("detail-brand").hidden = Boolean(backLabel);
+  $("detail-back-label").textContent = backLabel;
+  $("detail-title").textContent =
+    key === "event" ? eventName(selectedEvent) : titles[key] || "Vehicle";
+  body.replaceChildren();
+  body.className = quiet ? "" : "reveal";
+  if (!quiet) delete chartInspect["detail-chart"];
+  if (key === "nav") {
+    navigation(body, state);
+    return;
+  }
+  if (key === "connection") {
+    const desc =
+      state?.mode === "demo"
+        ? "This demo uses 30 days of fictional driving and charging. Destination sends are simulated here."
+        : state?.mode === "live"
+          ? "Telemetry comes from your Wattson tracker and refreshes after each poll. Navigation uses the vehicle’s linked Rivian session."
+          : "The tracker feed could not be loaded.";
+    body.innerHTML =
+      "<p>" +
+      desc +
+      "</p><h3>Latest vehicle reading</h3><p>" +
+      when(s.ts) +
+      "</p><h3>Latest tire reading</h3><p>" +
+      when(state?.tire_ts) +
+      '</p><h3>Wattson Classic</h3><p>The original dashboard, with every chart and table on one page.</p>' +
+      '<p><a class="text-action" href="classic">Open Wattson Classic</a></p>';
+  } else if (key === "battery") {
+    const demoNote = state?.mode === "demo" ? '<p class="charge-note">Demo · fictional driving and charging</p>' : "";
+    if (energyView === "ledger") {
+      body.innerHTML = energySwitch() + demoNote + chargeLedger();
+      return;
+    }
+    body.innerHTML = energySwitch() + currentCharge(s) +
+      '<div class="measure">' +
+      fmt(s.range_mi) +
+      ' <small>mi remaining</small></div><div class="detail-block two-stats">' +
+      stat("Battery level", withUnit(fmt(s.soc, 1), "%")) +
+      stat("Driving efficiency", withUnit(fmt(state?.efficiency, 2), " mi/kWh")) +
+      '</div><h3>Charge over 24 hours</h3><div class="chart" id="detail-chart"></div><p id="detail-chart-caption" class="chart-caption"></p><div class="last-charge-title"><h3>Last charge</h3><button class="text-action" data-energy="ledger">View all charges</button></div>' +
+      (state?.charges?.length
+        ? chargeRow(events.find(e => e.kind === "charge"))
+        : "<p>No charging sessions recorded.</p>");
+    if (state?.drain) {
+      const d = state.drain;
+      body.insertAdjacentHTML(
+        "beforeend",
+        '<h3>Last measured parked drain</h3><div class="two-stats">' +
+          stat("Average draw", withUnit(fmt(d.watts_avg), " W")) +
+          stat("Energy lost", withUnit(fmt(d.kwh_lost, 2), " kWh")) +
+          '</div><small class="footnote">' +
+          esc(when(d.wake_ts)) +
+          " · " +
+          fmt(d.hours, 1) +
+          " hours parked</small>",
+      );
+    }
+    plot($("detail-chart"), 1, $("detail-chart-caption"));
+  } else if (key === "tires") {
+    body.innerHTML =
+      '<div class="wheel-grid">' +
+      Object.entries(corners)
+        .map(([k, name]) => {
+          const level = state?.flags?.[k],
+            pressure = state?.tires?.[k];
+          return (
+            '<button class="wheel-cell" data-wheel="' +
+            k +
+            '" aria-pressed="' +
+            String(wheel === k) +
+            '"><span>' +
+            name +
+            "</span><b>" +
+            fmt(pressure, 1) +
+            ' <small style="display:inline">PSI</small></b><small>' +
+            (!finite(pressure)
+              ? "No reading"
+              : level >= 2
+                ? "Alert"
+                : level === 1
+                  ? "Check pressure"
+                  : level === 0
+                    ? "Within threshold"
+                    : "Recorded pressure") +
+            "</small></button>"
+          );
+        })
+        .join("") +
+      "</div><h3>Pressure reading</h3><p>" +
+      esc(when(state?.tire_ts)) +
+      (state?.tire_ts ? ' · <span data-age="' + state.tire_ts + '">' + esc(age(state.tire_ts)) + "</span>" : "") +
+      "</p>";
+  } else if (key === "history") {
+    body.classList.add("activity-dialog");
+    $("detail-title").textContent = historyView === "list" ? "All activity" : "Daily activity";
+    body.innerHTML = historyView === "list" ? activityList() : dayActivity(selectedDay);
+    if (activityMonth && historyView === "day") renderActivityCalendar();
+    if (calendarFocus) $(calendarFocus)?.focus({ preventScroll: true });
+  } else if (key === "event") {
+    const d = selectedEvent;
+    body.innerHTML =
+      "<p>" +
+      when(d.start_ts) +
+      " – " +
+      (overnight(d) ? when(d.end_ts) + " · Overnight" : clock(d.end_ts)) +
+      '</p><div class="two-stats detail-block">' +
+      (d.kind === "drive"
+        ? stat("Distance", withUnit(fmt(d.miles, 1), " mi")) +
+          stat("Energy used", withUnit(fmt(d.kwh_used, 1), " kWh")) +
+          stat("Efficiency", withUnit(fmt(d.wh_per_mi), " Wh/mi")) +
+          stat(
+            "Duration",
+            (d.bracketed ? "≤ " : "") +
+              fmt((d.end_ts - d.start_ts) / 60) +
+              " min",
+          )
+        : stat("Session cost", dollars(cost(d))) +
+          stat("Price per kWh", finite(d.rate) ? "$"+fmt(d.rate,3) : "Unpriced") +
+          stat("Duration",fmt((d.end_ts-d.start_ts)/60)+" min") +
+          stat("Energy added", withUnit(fmt(d.kwh_added, 1), " kWh")) +
+          stat("Charging type", d.charge_type || "Unknown") +
+          stat("Starting charge", withUnit(fmt(d.soc_start, 1), "%")) +
+          stat("Ending charge", withUnit(fmt(d.soc_end, 1), "%"))) +
+      "</div>";
+    if (d.kind === "drive") {
+      const day = days.get(d.day || dayKey(d.start_ts));
+      body.innerHTML += '<h3>Route</h3><p>' + esc(d.start_label || "Unknown departure") +
+        ' → ' + esc(d.end_label || "Unknown arrival") + '</p>' +
+        (day && d.trace?.length > 1 ? routeMap(day,d) : "<p>No driving points recorded.</p>");
+    }
+  }
+  applyIcons(body);
+}
+function openDetail(key, returning = false) {
+  if (key === "battery" && !returning) energyView = "overview";
+  activityMonth = null;
+  const dialog = $("detail");
+  active = key;
+  dialog.scrollTop = 0;
+  if (!dialog.open) dialog.showModal();
+  renderDetails();
+  const mapped = corners[key] ? "tires" : key === "event" ? eventOrigin.panel : key;
+  document
+    .querySelectorAll(".rail-btn")
+    .forEach((el) =>
+      el.classList.toggle("current", el.dataset.action === mapped),
+    );
+  if (corners[key] || ["battery", "nav", "history"].includes(key))
+    scene?.view(key);
+}
+function home() {
+  if ($("detail").open) $("detail").close();
+  resetView();
+  window.scrollTo({ top: 0, behavior: motion.matches ? "instant" : "smooth" });
+}
+$("close").onclick = () => $("detail").close();
+$("detail-back").onclick = () => {
+  const dialog = $("detail"), body = $("detail-body");
+  if (active === "event") {
+    const { panel, scrollTop, month } = eventOrigin;
+    openDetail(panel, true);
+    if (month) {
+      activityMonth = month;
+      renderActivityCalendar();
+    }
+    // Telemetry can rebuild the event array while a detail stays open.
+    const index = events.findIndex(event => event.kind === selectedEvent.kind && event.start_ts === selectedEvent.start_ts);
+    const row = body.querySelector(`[data-event="${index}"]`);
+    const fallback = panel === "history" ? $("activity-date") : body.querySelector('[data-energy][aria-pressed="true"]');
+    dialog.scrollTop = scrollTop;
+    (row ?? fallback)?.focus({ preventScroll: true });
+    eventOrigin = null;
+    return;
+  }
+  if (active === "history" && historyView === "day") {
+    const position = activityListPosition;
+    activityListPosition = null;
+    activityMonth = null;
+    historyView = "list";
+    renderDetails();
+    const row = body.querySelector(`[data-day="${position?.day ?? selectedDay}"]`);
+    dialog.scrollTop = position?.scrollTop ?? 0;
+    (row ?? body.querySelector('[data-range][aria-pressed="true"]'))?.focus({ preventScroll: Boolean(position) });
+  }
+};
+$("detail").onclose = () => {
+  active = null;
+  activityMonth = null;
+  activityListPosition = null;
+  eventOrigin = null;
+  resetView();
+  document
+    .querySelectorAll(".rail-btn")
+    .forEach((el) =>
+      el.classList.toggle("current", el.dataset.action === "home"),
+    );
+};
+$("detail").addEventListener("cancel", (e) => {
+  if (!activityMonth) return;
+  e.preventDefault();
+  activityMonth = null;
+  renderActivityCalendar();
+  $("activity-date").focus();
+});
+$("detail").onclick = (e) => {
+  if (e.target === $("detail")) {
+    const r = $("detail").getBoundingClientRect();
+    if (
+      e.clientX < r.left ||
+      e.clientX > r.right ||
+      e.clientY < r.top ||
+      e.clientY > r.bottom
+    )
+      $("detail").close();
+  }
+};
+$("detail-body").addEventListener("change", e => {
+  const key = e.target.dataset.filter;
+  if (!key) return;
+  chargeFilter[key] = e.target.value;
+  chargeFilter.limit = 10;
+  renderDetails();
+  $("detail-body").querySelector('[data-filter="'+key+'"]').focus();
+});
+$("detail-body").addEventListener("keydown", (e) => {
+  const day = e.target.closest("#activity-calendar [data-day]");
+  const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+  if (!day || !offset) return;
+  e.preventDefault();
+  const target = shiftKey(day.dataset.day, offset);
+  if (!$("calendar-day-" + target) && monthStart(target) !== activityMonth) {
+    // Step into the neighbouring month when it can be shown.
+    const step = target < activityMonth ? "prev" : "next";
+    if ($("calendar-month-" + step)?.disabled) return;
+    const shown = activityMonth;
+    activityMonth = monthStart(target);
+    renderActivityCalendar();
+    if (!$("calendar-day-" + target) || $("calendar-day-" + target).disabled) {
+      // That day has no data to show; stay on the current month.
+      activityMonth = shown;
+      renderActivityCalendar();
+      $("calendar-day-" + day.dataset.day)?.focus();
+      return;
+    }
+  }
+  const next = $("calendar-day-" + target);
+  if (next && !next.disabled) next.focus();
+});
+document.addEventListener("click", (e) => {
+  const energy = e.target.closest("[data-energy]");
+  if (energy) {
+    energyView = energy.dataset.energy;
+    renderDetails();
+    $("detail-body").querySelector('[data-energy="'+energyView+'"]').focus();
+    return;
+  }
+  if (e.target.closest("[data-more]")) {
+    const previous = chargeFilter.limit;
+    chargeFilter.limit += 10;
+    renderDetails();
+    $("detail-body").querySelectorAll(".session-row")[previous]?.focus();
+    return;
+  }
+  if (e.target.closest("[data-example]")) { exampleActive = !exampleActive; renderDetails(); $("detail-body").querySelector("[data-example]").focus(); return; }
+  const wheel = e.target.closest("[data-wheel]");
+  if (wheel) {
+    openDetail(wheel.dataset.wheel);
+    $("detail-body")
+      .querySelector('[data-wheel="' + wheel.dataset.wheel + '"]')
+      ?.focus();
+    return;
+  }
+  const range = e.target.closest("[data-range]");
+  if (range) {
+    historyRange = range.dataset.range === "all" ? "all" : Number(range.dataset.range);
+    renderDetails();
+    $("detail-body").querySelector('[data-range="' + range.dataset.range + '"]')?.focus();
+    return;
+  }
+  if (e.target.closest("#activity-date")) {
+    activityMonth = activityMonth ? null : monthStart(selectedDay);
+    renderActivityCalendar();
+    if (activityMonth) $("calendar-day-" + selectedDay)?.focus({ preventScroll: true });
+    return;
+  }
+  const monthStep = e.target.closest("[data-month-step]");
+  if (monthStep) {
+    activityMonth = shiftMonth(activityMonth, Number(monthStep.dataset.monthStep));
+    renderActivityCalendar();
+    const sameControl = $(monthStep.id);
+    (sameControl.disabled ? $("activity-month-label") : sameControl).focus({ preventScroll: true });
+    return;
+  }
+  const step = e.target.closest("[data-day-step]");
+  if (step) {
+    selectedDay = shiftKey(selectedDay, Number(step.dataset.dayStep));
+    if (activityMonth) activityMonth = monthStart(selectedDay);
+    renderDetails();
+    $("detail-body").querySelector('[data-day-step="' + step.dataset.dayStep + '"]:not([disabled])')?.focus();
+    return;
+  }
+  const day = e.target.closest("[data-day]");
+  if (day) {
+    if (active === "history" && historyView === "list") {
+      activityListPosition = { day: day.dataset.day, scrollTop: $("detail").scrollTop };
+    }
+    selectedDay = day.dataset.day;
+    historyView = "day";
+    const fromCalendar = day.closest("#activity-calendar");
+    openDetail("history");
+    $(fromCalendar ? "activity-date" : "detail-back").focus({ preventScroll: true });
+    return;
+  }
+  const row = e.target.closest("[data-event]");
+  if (row) {
+    selectedEvent = events[Number(row.dataset.event)];
+    if (!selectedEvent) return;
+    eventOrigin = { panel: active, scrollTop: $("detail").scrollTop, month: activityMonth };
+    openDetail("event");
+    $("detail-back").focus({ preventScroll: true });
+    return;
+  }
+  const action = e.target.closest("[data-action]")?.dataset.action;
+  if (action === "home") home();
+  else if (action) {
+    if (action === "history") historyView = "list";
+    openDetail(action);
+  }
+});
+
+const fallback = {
+  battery: { x: 0.45, y: 0.61, visible: true },
+  nav: { x: 0.49, y: 0.39, visible: true },
+  fl: { x: 0.46, y: 0.76, visible: true },
+  rl: { x: 0.79, y: 0.65, visible: true },
+  history: { x: 0.71, y: 0.39, visible: true },
+};
+const pins = {};
+for (const [id, label] of Object.entries({
+  battery: "Battery & range",
+  nav: "Send destination",
+  history: "Drive history",
+  ...corners,
+})) {
+  const pin = document.createElement("button");
+  pin.className = "pin";
+  pin.dataset.part = id;
+  pin.hidden = true;
+  pin.setAttribute("aria-label", label);
+  const span = document.createElement("span");
+  span.textContent = label;
+  pin.append(span);
+  pin.onclick = (e) => {
+    e.stopPropagation();
+    if (id === "history") historyView = "list";
+    openDetail(id);
+  };
+  $("hotspots").append(pin);
+  pins[id] = pin;
+}
+function project(points) {
+  for (const [id, pin] of Object.entries(pins)) {
+    const p = points[id];
+    pin.hidden = !p?.visible;
+    if (p?.visible) {
+      pin.style.left = p.x * 100 + "%";
+      pin.style.top = p.y * 100 + "%";
+    }
+  }
+}
+function resetView() {
+  cameraView = 0;
+  $("angle-label").textContent = views[0][1];
+  scene?.reset();
+}
+const poster = $("poster");
+let traceStarted = performance.now(), revealTimer;
+if (!poster.complete) {
+  poster.addEventListener("load", () => { traceStarted = performance.now(); }, { once: true });
+}
+function revealVehicle() {
+  realModel = true;
+  $("viewport").dataset.renderer = "webgl";
+  document.querySelector(".view-tools").hidden = false;
+  if (motion.matches) cueTelemetry();
+  else {
+    if (!active) scene?.revealPaint();
+    setTimeout(cueTelemetry, 160);
+  }
+}
+function flat() {
+  clearTimeout(revealTimer);
+  realModel = false;
+  applyDashboardTheme("studio");
+  poster.src = "car-photo.webp";
+  poster.alt = "Dark blue Rivian R2 in a front three-quarter view";
+  const viewport = $("viewport");
+  viewport.dataset.renderer = "photo";
+  viewport.setAttribute("aria-label", "Vehicle photo and detail hotspots");
+  project(fallback);
+  document.querySelector(".view-tools").hidden = true;
+  cueTelemetry();
+}
+project(fallback);
+import("./vehicle.js?v=neon-tint-50")
+  .then(({ initVehicle }) => {
+    scene = initVehicle($("scene"), {
+      onSelect: (id) => {
+        if (id === "history") historyView = "list";
+        if (id in pins) openDetail(id);
+      },
+      onProject: project,
+      onError: flat,
+      paint,
+      style: renderStyle,
+      onReady: () => {
+        const hold = motion.matches || active ? 0 : Math.max(0, 520 - (performance.now() - traceStarted));
+        if (hold) revealTimer = setTimeout(revealVehicle, hold);
+        else revealVehicle();
+      },
+    });
+  })
+  .catch(flat);
+// Viewer preferences are remembered in this browser.
+const PAINT_KEY = "wattson-studio.paint";
+const PAINT_TRANSITION_KEY = "wattson-studio.paint-transition";
+const STYLE_KEY = "wattson-studio.render-style";
+function readViewerSetting(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function saveViewerSetting(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+const themeColor = document.querySelector('meta[name="theme-color"]');
+function applyDashboardTheme(style) {
+  const page = document.documentElement;
+  page.dataset.theme = style;
+  themeColor.content = getComputedStyle(page).backgroundColor;
+}
+const RENDER_STYLES = [
+  { id: "studio", name: "3D Studio" },
+  { id: "cel", name: "Cel Shade" },
+  { id: "neon", name: "Neon Wireframe" },
+];
+const savedStyle = readViewerSetting(STYLE_KEY);
+let renderStyle = RENDER_STYLES.some((s) => s.id === savedStyle) ? savedStyle : "studio";
+applyDashboardTheme(renderStyle);
+let paint = paintById(readViewerSetting(PAINT_KEY));
+let paintTransition = readViewerSetting(PAINT_TRANSITION_KEY) === "spin" ? "spin" : "swipe";
+const paintMenu = $("paint-menu");
+const paintColours = $("paint-colours");
+for (const option of paintMenu.querySelectorAll('input[name="paint-transition"]')) {
+  option.checked = option.value === paintTransition;
+  option.onchange = () => {
+    paintTransition = option.value;
+    saveViewerSetting(PAINT_TRANSITION_KEY, paintTransition);
+  };
+}
+for (const p of PAINTS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.setAttribute("role", "radio");
+  b.dataset.paint = p.id;
+  b.innerHTML = '<span class="paint-dot"></span><span></span>';
+  b.firstChild.style.background = p.swatch;
+  b.lastChild.textContent = p.name;
+  b.onclick = () => choosePaint(p);
+  paintColours.append(b);
+}
+function showPaint() {
+  $("paint-dot").style.background = paint.swatch;
+  $("paint-label").textContent = paint.name;
+  $("paint").setAttribute("aria-label", `Paint colour: ${paint.name}`);
+  for (const b of paintColours.children) {
+    const on = b.dataset.paint === paint.id;
+    b.setAttribute("aria-checked", on);
+    b.tabIndex = on ? 0 : -1;
+  }
+}
+function paintMenuOpen(open) {
+  if (open) styleMenuOpen(false);
+  paintMenu.hidden = !open;
+  $("paint").setAttribute("aria-expanded", open);
+  if (open) paintColours.querySelector('[aria-checked="true"]')?.focus();
+}
+function choosePaint(p) {
+  paint = p;
+  scene?.setPaint(p, paintTransition);
+  saveViewerSetting(PAINT_KEY, p.id);
+  showPaint();
+  paintMenuOpen(false);
+  $("paint").focus();
+}
+showPaint();
+$("paint").onclick = () => paintMenuOpen(paintMenu.hidden);
+paintMenu.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    paintMenuOpen(false);
+    $("paint").focus();
+    return;
+  }
+  if (paintColours.contains(e.target) && ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
+    e.preventDefault();
+    const items = [...paintColours.children];
+    const i = items.indexOf(e.target);
+    const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+    items[(i + step + items.length) % items.length].focus();
+  }
+};
+document.addEventListener("pointerdown", (e) => {
+  if (!paintMenu.hidden && !e.target.closest(".paint-picker"))
+    paintMenuOpen(false);
+  if (!styleMenu.hidden && !e.target.closest(".style-picker"))
+    styleMenuOpen(false);
+});
+const styleMenu = $("style-menu");
+const styleOptions = $("style-options");
+for (const s of RENDER_STYLES) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.setAttribute("role", "radio");
+  b.dataset.style = s.id;
+  b.innerHTML = '<span class="style-dot"></span><span></span>';
+  b.firstChild.dataset.style = s.id;
+  b.lastChild.textContent = s.name;
+  b.onclick = () => chooseStyle(s.id);
+  styleOptions.append(b);
+}
+function showStyle() {
+  const current = RENDER_STYLES.find((s) => s.id === renderStyle);
+  $("style-dot").dataset.style = renderStyle;
+  $("style-label").textContent = current.name;
+  $("render-style").setAttribute("aria-label", `Vehicle render style: ${current.name}`);
+  for (const b of styleOptions.children) {
+    const on = b.dataset.style === renderStyle;
+    b.setAttribute("aria-checked", on);
+    b.tabIndex = on ? 0 : -1;
+  }
+}
+function styleMenuOpen(open) {
+  if (open) paintMenuOpen(false);
+  styleMenu.hidden = !open;
+  $("render-style").setAttribute("aria-expanded", open);
+  if (open) styleOptions.querySelector('[aria-checked="true"]')?.focus();
+}
+function chooseStyle(id) {
+  renderStyle = id;
+  scene?.setStyle(id);
+  applyDashboardTheme(id);
+  saveViewerSetting(STYLE_KEY, id);
+  showStyle();
+  styleMenuOpen(false);
+  $("render-style").focus();
+}
+showStyle();
+$("render-style").onclick = () => styleMenuOpen(styleMenu.hidden);
+styleMenu.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    styleMenuOpen(false);
+    $("render-style").focus();
+    return;
+  }
+  if (["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
+    e.preventDefault();
+    const items = [...styleOptions.children];
+    const i = items.indexOf(e.target);
+    const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+    items[(i + step + items.length) % items.length].focus();
+  }
+};
+$("angle").onclick = () => {
+  cameraView = (cameraView + 1) % views.length;
+  scene?.view(views[cameraView][0]);
+  $("angle-label").textContent = views[cameraView][1];
+};
+$("reset").onclick = resetView;
+$("zoom-in").onclick = () => scene?.zoom(1);
+$("zoom-out").onclick = () => scene?.zoom(-1);
+$("viewport").onkeydown = (e) => {
+  if (!realModel || e.target !== $("viewport")) return;
+  const k = e.key;
+  if (!["ArrowRight", "ArrowLeft", "+", "=", "-", "Home"].includes(k)) return;
+  e.preventDefault();
+  if (k.startsWith("Arrow")) scene.rotate(k === "ArrowRight" ? 1 : -1);
+  else if (k === "Home") resetView();
+  else scene.zoom(k === "-" ? -1 : 1);
+};
+
+let lastSignature = null;
+async function refresh() {
+  try {
+    const res = await fetch("./telemetry.json", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) throw Error();
+    const text = await res.text();
+    const data = JSON.parse(text);
+    if (!["demo", "live"].includes(data.mode) || !data.snapshot) throw Error();
+    // Same data on the same day: leave the screen alone so nothing jumps.
+    const signature = text + "|" + (data.mode === "live" ? dayKey(Date.now() / 1000) : "");
+    if (signature === lastSignature) {
+      $("car-state").textContent = vehicleStatus(state.snapshot);
+      refreshAges();
+      return;
+    }
+    lastSignature = signature;
+    setTimeZone(data.timezone);
+    state = data;
+    render();
+  } catch {
+    $("car-state").textContent = "Refresh unavailable";
+    if (!state) {
+      main.classList.remove("telemetry-pending");
+      $("car-state").textContent = "Unavailable";
+      $("activity-list").innerHTML =
+        '<p class="empty">Activity feed unavailable.</p>';
+      drawChart();
+    }
+  }
+}
+await refresh();
+setInterval(() => {
+  if (!document.hidden) refresh();
+}, 60000);
+let resizeTimer;
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(drawChart, 100);
+}).observe($("chart"));
