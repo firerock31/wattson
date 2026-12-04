@@ -4,6 +4,13 @@ Wattson keeps an eye on your Rivian so you don't have to. It's a friendly,
 free dashboard that turns your drives, charging, and battery into something
 you'll actually enjoy checking.
 
+<p align="center">
+  <a href="https://www.givemeasec.com/wattson-demo/">
+    <img src="docs/images/studio-tour.gif" width="960"
+      alt="Wattson Studio: the 3D car turns, the Energy and range panel opens, the page switches between the 3D Studio, Cel Shade, and Neon Wireframe looks, and a day of drives opens on a map">
+  </a>
+</p>
+
 ## New in 0.11.0: Wattson Studio
 
 Wattson has a new home screen. **Wattson Studio** puts your car front and
@@ -25,6 +32,24 @@ want more.
   "Rivian accepted it" and "the car confirmed it."
 - **Wattson Classic is still here.** The original one-page dashboard, with
   every chart and table, lives at `/classic`. Both read the same data.
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/images/studio-day.webp" width="340"
+      alt="A day of drives on a map, with each trip's time, distance, energy, and efficiency"><br>
+      <sub>Your day, on a map</sub></td>
+    <td align="center"><img src="docs/images/studio-charging.webp" width="340"
+      alt="Charging history filtered to last month, with sessions, energy, and total cost"><br>
+      <sub>Charging history</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/studio-looks.webp"
+    alt="The car in three looks: 3D Studio, hand-painted Cel Shade, and Neon Wireframe">
+  <br>
+  <sub>Three looks: 3D Studio, Cel Shade, and Neon Wireframe</sub>
+</p>
 
 **[Try Wattson Studio in the live demo](https://www.givemeasec.com/wattson-demo/)**
 
@@ -86,6 +111,13 @@ Wattson comes with two dashboards that read the same data. **Wattson Studio**
 (the home page) shows the essentials and lets you dig in by tapping the car.
 **Wattson Classic** (`/classic`) has the full detail on one page, including
 the fuel savings, phantom drain charts, and CSV export below.
+
+<p align="center">
+  <img src="docs/images/classic.webp" width="720"
+    alt="Wattson Classic: range, battery level, lifetime savings, phantom drain, efficiency, and tire pressures on one page">
+  <br>
+  <sub>Wattson Classic</sub>
+</p>
 
 - **Send destination**, send an address, a saved place, or a pasted map
   link to the car's navigation from the dashboard, with an energy check
