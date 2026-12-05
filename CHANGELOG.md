@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-05
+### Added
+- The Rivian R1T and R1S in Studio, beside the R2. A model picker leads the
+  viewer toolbar (R1S, R1T, R2), and switching blurs one car into the next
+  while keeping the camera angle and zoom. Each model has its own hotspots,
+  loading drawing, no-WebGL photo and paint list (thirteen R1 colors).
+- `RIVIAN_VEHICLE_MODEL` picks the model Studio opens on; otherwise it uses
+  the model saved when linking, then the R2. A choice made in the picker is
+  remembered per browser and is visual only.
+- `RIVIAN_USABLE_KWH` sets the usable battery size. Unset, an R2 uses
+  87.9 kWh and an R1T or R1S named in `RIVIAN_VEHICLE_MODEL` uses the pack
+  capacity the car last reported.
+
+### Changed
+- Cars are built in a background worker, so the page keeps animating while a
+  model loads, and each built model is kept for the visit. If workers are
+  blocked, Studio builds on the page instead.
+- Loading drawings are about 60% smaller.
+- A paint list too tall for the viewer card splits into two columns, then
+  scrolls.
+
+### Fixed
+- Each model switch no longer keeps an old WebGL context alive.
+
+### Removed
+- `studio/web/wireframe.svg` and `studio/web/car-photo.webp`, replaced by one
+  drawing and one photo per model. Publishing removes the old copies.
+
 ## [0.11.0] - 2026-12-03
 ### Added
 - Wattson Studio, a new interactive home screen. A 3D Rivian R2 you can

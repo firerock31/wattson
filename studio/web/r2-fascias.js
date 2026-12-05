@@ -197,7 +197,31 @@ function badgeLetter(letter) {
   return shape;
 }
 
-export function buildFascias({ face, side, sideReturn }) {
+// `badge` names the small model badge (null for none), `shutLines` the
+// tailgate's vertical shut lines: [half-spacing at the bottom, extra at the top],
+// `lightBar` and `tailBar` scale the height of the front light bar and the
+// tail lamp, `tailWrap` how far the tail lamp wraps around onto the sides, and `doorBadge` places a small
+// RIVIAN wordmark low on both front doors: { x, y, height, tracking }.
+// `straight(z, y)` places lamps and other hardware for a body whose width
+// scale changes with height (the R1's), so they keep their shape after the
+// stretch: it returns the width to build at for a part meant to sit at z.
+// `front` replaces the R2's lower nose and lamp modules with the R1's (see
+// R1_FRONT in r1.js): a slotted grille band under the bumper's top edge,
+// lower lamps outboard of it, wide recovery-point pockets, a shut line round
+// the panel between the headlamps and four lamp modules in two pairs.
+export function buildFascias({
+  face,
+  side,
+  sideReturn,
+  badge: modelBadge = "R2",
+  shutLines = [0.701, 0.029],
+  lightBar = 1,
+  tailBar = 1,
+  tailWrap = 1,
+  doorBadge = null,
+  straight = (z) => z,
+  front: r1Front = null,
+}) {
   const group = new THREE.Group();
   group.name = "R2 exterior nose and liftgate";
   const plastic = finish(0x26272b, 0.09, 0.42);
@@ -273,7 +297,7 @@ export function buildFascias({ face, side, sideReturn }) {
   // footprint closes the lens, badge, or inset at the innermost outline.
   function stamp(end, name, z, y, layers, fill, foundation = () => 0) {
     const at = (zz, yy, d) =>
-      faceZ(end, z + zz, y + yy, foundation(z + zz, y + yy) + d);
+      faceZ(end, straight(z + zz, y + yy), y + yy, foundation(z + zz, y + yy) + d);
     for (let j = 1; j < layers.length; j++) {
       const prev = layers[j - 1],
         next = layers[j];
@@ -383,78 +407,163 @@ export function buildFascias({ face, side, sideReturn }) {
       return faceZ(end, z, y, bumperBase(end, z, y) + roll);
     });
   }
+  const skidTop = r1Front?.skidTop ?? 0.462;
   skid(front, graphite, 1.34, (t) => {
     const round = smoothstep(t, 0.93, 1);
     return [
       0.3 + 0.02 * t * t + 0.019 * round,
-      0.462 + 0.014 * smoothstep(t, 0.62, 0.69) - 0.018 * round,
+      skidTop + 0.014 * smoothstep(t, 0.62, 0.69) - 0.018 * round,
     ];
   });
-  stamp(
-    front,
-    "Lower air inlet",
-    0,
-    0.385,
-    [
-      [0.936, 0.118, 0.04, 0.014],
-      [0.923, 0.106, 0.036, 0.0185, graphite],
-      [0.902, 0.094, 0.03, 0.0175, gasket],
-      [0.873, 0.074, 0.022, 0.015, recess],
-    ],
-    recess,
-    frontBase,
-  );
-  stamp(
-    front,
-    "Intake louver",
-    0,
-    0.389,
-    [
-      [0.863, 0.012, 0.005, 0.016],
-      [0.841, 0.009, 0.004, 0.025, plastic],
-    ],
-    plastic,
-    frontBase,
-  );
-  for (const z of [-0.278, 0, 0.278]) {
+  if (r1Front) {
+    const { grille, lowerLamp, panel } = r1Front;
     stamp(
       front,
-      "Recessed grille support",
-      z,
-      0.391,
+      "Slotted grille",
+      0,
+      grille.y,
       [
-        [0.009, 0.065, 0.002, 0.0157],
-        [0.006, 0.063, 0.002, 0.0172, piano],
+        [grille.w, grille.h, grille.r, 0.004],
+        [grille.w - 0.01, grille.h - 0.008, grille.r - 0.003, 0.012, gasket],
+        [grille.w - 0.022, grille.h - 0.016, grille.r - 0.006, 0.011, plastic],
       ],
-      piano,
+      plastic,
       frontBase,
     );
-  }
-  for (const s of [-1, 1]) {
+    // Four rows of rounded slots, every other row offset by half a pitch.
+    const [slotW, slotH] = grille.slot;
+    const reach = (grille.w - 0.022) / 2 - slotW / 2 - 0.008;
+    grille.rows.forEach((dy, row) => {
+      const shift = (row % 2) * grille.pitch * 0.5;
+      for (let z = shift - Math.floor((reach + shift) / grille.pitch) * grille.pitch; z <= reach; z += grille.pitch) {
+        if (Math.abs(z) > reach) continue;
+        stamp(
+          front,
+          "Grille slot",
+          z,
+          grille.y + dy,
+          [
+            [slotW, slotH, slotH / 2, 0.011],
+            [slotW - 0.004, slotH - 0.004, slotH / 2 - 0.002, 0.006, recess],
+          ],
+          recess,
+          frontBase,
+        );
+      }
+    });
+    for (const s of [-1, 1]) {
+      stamp(
+        front,
+        "Lower lamp",
+        s * lowerLamp.z,
+        lowerLamp.y,
+        [
+          [lowerLamp.w, lowerLamp.h, lowerLamp.r, 0.004],
+          [lowerLamp.w - 0.008, lowerLamp.h - 0.007, lowerLamp.r - 0.002, 0.012, gasket],
+          [lowerLamp.w - 0.02, lowerLamp.h - 0.017, lowerLamp.r - 0.004, 0.014, lensFrame],
+          [lowerLamp.w - 0.03, lowerLamp.h - 0.027, lowerLamp.r - 0.006, 0.016, piano],
+        ],
+        optics,
+        frontBase,
+      );
+      stamp(
+        front,
+        "Lower lamp light guide",
+        s * lowerLamp.z,
+        lowerLamp.y + 0.006,
+        [
+          [lowerLamp.w - 0.05, 0.011, 0.005, 0.017],
+          [lowerLamp.w - 0.054, 0.007, 0.0035, 0.018, coolEdge],
+        ],
+        coolEdge,
+        frontBase,
+      );
+    }
+    // A shallow shut line around the body-colour panel between the lamps.
     stamp(
       front,
-      "Recovery point pocket",
-      s * 0.565,
-      0.55,
+      "Panel shut line",
+      0,
+      panel.y,
       [
-        [0.206, 0.094, 0.035, 0.003],
-        [0.199, 0.09, 0.032, 0.009, gasket],
-        [0.175, 0.066, 0.024, 0.01, plastic],
-        [0.16, 0.054, 0.021, 0.005, recess],
+        [panel.w, panel.h, panel.r, 0.0008],
+        [panel.w - 0.007, panel.h - 0.007, panel.r - 0.0035, 0.0008, gasket],
+      ],
+      null,
+    );
+  } else {
+    stamp(
+      front,
+      "Lower air inlet",
+      0,
+      0.385,
+      [
+        [0.936, 0.118, 0.04, 0.014],
+        [0.923, 0.106, 0.036, 0.0185, graphite],
+        [0.902, 0.094, 0.03, 0.0175, gasket],
+        [0.873, 0.074, 0.022, 0.015, recess],
       ],
       recess,
       frontBase,
     );
     stamp(
       front,
-      "Recovery loop",
-      s * 0.565,
-      0.542,
+      "Intake louver",
+      0,
+      0.389,
       [
+        [0.863, 0.012, 0.005, 0.016],
+        [0.841, 0.009, 0.004, 0.025, plastic],
+      ],
+      plastic,
+      frontBase,
+    );
+    for (const z of [-0.278, 0, 0.278]) {
+      stamp(
+        front,
+        "Recessed grille support",
+        z,
+        0.391,
+        [
+          [0.009, 0.065, 0.002, 0.0157],
+          [0.006, 0.063, 0.002, 0.0172, piano],
+        ],
+        piano,
+        frontBase,
+      );
+    }
+  }
+  // Scale a stamp's outlines [w, h, r, d] to a new outer width and height.
+  const resize = (layers, w, h) => {
+    const [sw, sh] = [w / layers[0][0], h / layers[0][1]];
+    return layers.map(([lw, lh, r, ...rest]) => [lw * sw, lh * sh, r * Math.min(sw, sh), ...rest]);
+  };
+  const pocket = r1Front?.pocket ?? { z: 0.565, y: 0.55, w: 0.206, h: 0.094, loop: [0.145, 0.031], loopY: -0.008 };
+  for (const s of [-1, 1]) {
+    stamp(
+      front,
+      "Recovery point pocket",
+      s * pocket.z,
+      pocket.y,
+      resize([
+        [0.206, 0.094, 0.035, 0.003],
+        [0.199, 0.09, 0.032, 0.009, gasket],
+        [0.175, 0.066, 0.024, 0.01, plastic],
+        [0.16, 0.054, 0.021, 0.005, recess],
+      ], pocket.w, pocket.h),
+      recess,
+      frontBase,
+    );
+    stamp(
+      front,
+      "Recovery loop",
+      s * pocket.z,
+      pocket.y + pocket.loopY,
+      resize([
         [0.145, 0.031, 0.015, 0.008],
         [0.142, 0.029, 0.014, 0.016, graphite],
         [0.13, 0.021, 0.01, 0.02, brightMetal],
-      ],
+      ], ...pocket.loop),
       brightMetal,
       frontBase,
     );
@@ -510,16 +619,64 @@ export function buildFascias({ face, side, sideReturn }) {
   const frontCenter = (t) =>
     1.045 + 0.004 * t * t;
   const frontHeight = (t) =>
-    0.069 +
-    0.009 * smoothstep(Math.abs(t), 0.49, 0.81) -
-    0.018 * smoothstep(Math.abs(t), 0.94, 1.06);
+    lightBar *
+    (0.069 +
+      0.009 * smoothstep(Math.abs(t), 0.49, 0.81) -
+      0.018 * smoothstep(Math.abs(t), 0.94, 1.06));
+  // On the R1 the bar's outer ends run on from the stadium headlamps as a
+  // slightly thicker light guide, level with the bar, round the corner to a
+  // rounded end on the fender (`end`, R2 x). A thin dark lens frames it,
+  // mostly above (`lens`: [below, above]). `guide` is its [bottom, top] in
+  // model metres above the ground; `height(x, h)` turns them into R2 heights
+  // at R2 x, so the lamp stays level through the model's lift. Between the
+  // headlamps the bar keeps the R2's shape; the change hides behind the
+  // headlamp.
+  const bar = r1Front?.bar;
+  const xAt = (t) => {
+    const y = frontCenter(t);
+    return Math.abs(t) > 1 ? sideReturn(front, Math.abs(t) - 1, y, 1).x : face(front, Math.abs(t), y).x;
+  };
+  // The t at which `test(t)` turns false, searched in [a, b].
+  const edge = (test, a, b) => {
+    for (let i = 0; i < 30; i++) {
+      const m = (a + b) / 2;
+      if (test(m)) a = m;
+      else b = m;
+    }
+    return a;
+  };
+  const tLamp = bar ? edge((t) => face(front, t, r1Front.lamp.y).z < straight(r1Front.lamp.z, r1Front.lamp.y), 0, 1) : 0;
+  const tEnd = bar ? edge((t) => xAt(t) < bar.end, 0.5, 1.2) : 1.066;
+  const outer = (t) => smoothstep(Math.abs(t), tLamp - 0.03, tLamp + 0.03);
+  // The R2 bar's height less `inset`, or on the R1's outer ends the guide
+  // grown by [below, above] model metres: [centre, height] in R2 units.
+  const band = (inset, below, above) => {
+    if (!bar) return [frontCenter, (t) => frontHeight(t) - inset];
+    // Each column of the ribbon shares one t: work its band out once.
+    const known = new Map();
+    const at = (t) => {
+      if (known.has(t)) return known.get(t);
+      const x = xAt(t),
+        lo = bar.height(x, bar.guide[0] - below),
+        hi = bar.height(x, bar.guide[1] + above);
+      known.set(t, [(lo + hi) / 2, hi - lo]);
+      return known.get(t);
+    };
+    return [
+      (t) => lerp(frontCenter(t), at(t)[0], outer(t)),
+      (t) => lerp(frontHeight(t) - inset, at(t)[1], outer(t)),
+    ];
+  };
+  const [housingCenter, housing] = band(0, ...(bar?.lens ?? [0, 0]));
+  const [reflectorCenter, reflector] = band(0.014, 0.002, 0.003);
+  const [guideCenter, guide] = band(0.02, 0, 0);
   ribbon(
     front,
     "DRL recessed gasket",
     gasket,
-    1.085,
-    frontHeight,
-    frontCenter,
+    bar ? tEnd + 0.008 : 1.085,
+    housing,
+    housingCenter,
     0.004,
     0.004,
     0.024,
@@ -528,9 +685,9 @@ export function buildFascias({ face, side, sideReturn }) {
     front,
     "DRL reflector",
     coolEdge,
-    1.072,
-    (t) => frontHeight(t) - 0.014,
-    frontCenter,
+    bar ? tEnd + 0.004 : 1.072,
+    reflector,
+    reflectorCenter,
     0.009,
     0.003,
     0.022,
@@ -539,17 +696,18 @@ export function buildFascias({ face, side, sideReturn }) {
     front,
     "White transverse light guide",
     diffuser,
-    1.066,
-    (t) => frontHeight(t) - 0.02,
-    frontCenter,
+    tEnd,
+    guide,
+    guideCenter,
     0.013,
     0.002,
     0.021,
   );
 
+  const lamp = r1Front?.lamp ?? { z: 0.558, y: 0.955, modules: [-0.064, 0, 0.064], module: [1, 1] };
   for (const s of [-1, 1]) {
-    const z = s * 0.558,
-      y = 0.955;
+    const z = s * lamp.z,
+      y = lamp.y;
     stamp(
       front,
       "Stadium headlamp housing",
@@ -567,44 +725,47 @@ export function buildFascias({ face, side, sideReturn }) {
       ],
       optics,
     );
-    // Matrix optics sit in three distinct wells behind the common lens.
-    for (const offset of [-0.064, 0, 0.064]) {
+    // Matrix optics sit in distinct wells behind the common lens.
+    const [mw, mh] = lamp.module;
+    for (const offset of lamp.modules) {
       const yy = y + offset;
       stamp(
         front,
         "Matrix projector",
         z,
         yy,
-        [
+        resize([
           [0.075, 0.052, 0.019, 0.026],
           [0.073, 0.05, 0.018, 0.029, lensFrame],
           [0.067, 0.045, 0.016, 0.031, optics],
           [0.058, 0.035, 0.015, 0.0315, piano],
           [0.052, 0.029, 0.011, 0.032, optics],
-        ],
+        ], 0.075 * mw, 0.052 * mh),
         opticalHighlight,
       );
       stamp(
         front,
         "Projector reflection",
-        z + 0.002,
-        yy + 0.005,
-        [
+        z + 0.002 * mw,
+        yy + 0.005 * mh,
+        resize([
           [0.036, 0.008, 0.004, 0.033],
           [0.029, 0.005, 0.002, 0.0335, lensFrame],
-        ],
+        ], 0.036 * mw, 0.008 * mh),
         lensFrame,
       );
     }
   }
 
   const tailCenter = (t) => 1.113 + 0.008 * t * t;
-  const tailHeight = (t) => 0.096 - 0.013 * smoothstep(Math.abs(t), 0.7, 1.2);
+  const tailHeight = (t) =>
+    tailBar * (0.096 - 0.013 * smoothstep(Math.abs(t), 0.7, 1.2));
+  const tailReach = (reach) => 1 + (reach - 1) * tailWrap;
   ribbon(
     rear,
     "Tail lamp black surround",
     piano,
-    1.166,
+    tailReach(1.166),
     tailHeight,
     tailCenter,
     0.004,
@@ -615,7 +776,7 @@ export function buildFascias({ face, side, sideReturn }) {
     rear,
     "Wraparound ruby lens",
     ruby,
-    1.158,
+    tailReach(1.158),
     (t) => tailHeight(t) - 0.021,
     (t) => tailCenter(t) + 0.003,
     0.01,
@@ -626,7 +787,7 @@ export function buildFascias({ face, side, sideReturn }) {
     rear,
     "Tail lamp light guide",
     redGuide,
-    1.15,
+    tailReach(1.15),
     (t) => tailHeight(t) * 0.39,
     (t) => tailCenter(t) + 0.009,
     0.015,
@@ -639,7 +800,8 @@ export function buildFascias({ face, side, sideReturn }) {
     patch(rear, "Liftgate shut line", gasket, 2, 52, (u, v) => {
       const y = lerp(0.73, 1.24, v);
       const z =
-        s * (0.701 + 0.029 * smoothstep(y, 0.74, 1.24)) + (u - 0.5) * 0.0031;
+        s * (shutLines[0] + shutLines[1] * smoothstep(y, 0.74, 1.24)) +
+        (u - 0.5) * 0.0031;
       const within = Math.abs(y - tailCenter(z / 0.95)) < 0.049;
       return faceZ(rear, z, y, within ? 0.018 : 0.0022);
     });
@@ -668,18 +830,53 @@ export function buildFascias({ face, side, sideReturn }) {
     });
   }
   badge("RIVIAN", 0, 1.0, 0.044, 0.132);
-  badge("R2", 0.575, 0.785, 0.022, 0.024);
-  stamp(
-    rear,
-    "R2 badge inlay",
-    0.575,
-    0.769,
-    [
-      [0.05, 0.003, 0.001, 0.0052],
-      [0.048, 0.002, 0.001, 0.0061, amber],
-    ],
-    amber,
-  );
+  if (doorBadge) {
+    const { x, y, height, tracking } = doorBadge;
+    const ink = finish(0x2d3033, 0.38, 0.4);
+    for (const s of [1, -1])
+      [..."RIVIAN"].forEach((ch, index) => {
+        const geometry = new THREE.ExtrudeGeometry(badgeLetter(ch), {
+          depth: 0.04,
+          bevelEnabled: true,
+          bevelThickness: 0.022,
+          bevelSize: 0.024,
+          bevelSegments: 2,
+          curveSegments: 6,
+        });
+        // Each side reads front to back as seen from beside the car.
+        const along = s > 0 ? 1 : -1;
+        const xc = x + along * (index - 2.5) * tracking;
+        const p = geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          const point = side(
+            xc + along * p.getX(i) * height,
+            y + p.getY(i) * height,
+            s,
+            0.003 + p.getZ(i) * height,
+          );
+          p.setXYZ(i, point.x, point.y, point.z);
+        }
+        geometry.computeVertexNormals();
+        const mesh = new THREE.Mesh(geometry, ink);
+        mesh.name = "Door badge " + ch;
+        mesh.userData.id = "nav";
+        group.add(mesh);
+      });
+  }
+  if (modelBadge) {
+    badge(modelBadge, 0.575, 0.785, 0.022, 0.024);
+    stamp(
+      rear,
+      modelBadge + " badge inlay",
+      0.575,
+      0.769,
+      [
+        [0.05, 0.003, 0.001, 0.0052],
+        [0.048, 0.002, 0.001, 0.0061, amber],
+      ],
+      amber,
+    );
+  }
 
   skid(rear, graphite, 1.44, (t) => {
     const round = smoothstep(t, 0.89, 1);

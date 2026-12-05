@@ -1,51 +1,50 @@
-// Interactive R2 exterior. Metres, +Y up, front toward −X, driver's side +Z.
+// Interactive vehicle exterior. The model (see r2.js and models.js) supplies
+// the car and its framing, hotspots and views; the viewer, lighting, styles and
+// paint transitions are shared. Metres, +Y up, front toward −X, driver's side +Z.
 import * as T from "./vendor/three.module.min.js";
-import { buildBody, buildBodyInk, face, side, sideReturn, RUNNING_GEAR } from "./r2-body.js?v=neon";
 import { createNeonMaterial } from "./neon-material.js?v=neon-tint-50";
 import { createVehicleOutline } from "./vehicle-outline.js?v=viewer-qa";
-import { buildCabin } from "./r2-cabin.js?v=neon";
-import { buildFascias } from "./r2-fascias.js";
-import { buildWheels } from "./r2-wheels.js";
-import { DEFAULT_PAINT } from "./paints.js";
+import { paintById } from "./paints.js?v=r1-paints";
+import { mergeCar, paintMaterial, unpackCar } from "./car-merge.js?v=worker";
 
-const { frontAxle, rearAxle, centerY, halfTrack } = RUNNING_GEAR;
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const { clamp } = T.MathUtils;
 const azimuth = -1.035;
 const elevation = 0.012;
 // Camera framing shared by the live viewer and the wireframe generator
-// (wattson-studio/tools/wireframe.mjs), so the loading drawing lines up with the car.
+// (studio/tools/wireframe.mjs), so the loading drawing lines up with the car.
 export const ORBIT = Object.freeze({
   radius: 14,
   maxPitch: 0.5,
   azimuth,
   elevation,
 });
-const FOCUS = V(0, 0.815, 0);
-// Bounding box of the body (with mirrors), used to frame every angle.
-const HULL = [-2.361, 2.361].flatMap((x) =>
-  [0, 1.76].flatMap((y) => [-0.97, 0.97].map((z) => V(x, y, z))),
-);
 const FIT_X = 0.97,
   FIT_Y = 0.7;
-export function placeCamera(camera, yaw, pitch) {
+// Orbit the camera around `focus` (a model's focus point, as a Vector3).
+export function placeCamera(camera, yaw, pitch, focus) {
   const flat = ORBIT.radius * Math.cos(pitch);
   camera.position.set(
-    FOCUS.x + flat * Math.sin(yaw),
-    FOCUS.y + ORBIT.radius * Math.sin(pitch),
-    FOCUS.z + flat * Math.cos(yaw),
+    focus.x + flat * Math.sin(yaw),
+    focus.y + ORBIT.radius * Math.sin(pitch),
+    focus.z + flat * Math.cos(yaw),
   );
-  camera.lookAt(FOCUS);
+  camera.lookAt(focus);
   camera.updateMatrixWorld();
 }
 // Set the lens for a card of this aspect ratio. Returns fitFor(pitch): for
-// each camera height, the largest scale at which the car fits the card from
+// each camera height, the largest scale at which the model fits the card from
 // every direction around it.
-export function frameCamera(camera, aspect) {
+export function frameCamera(camera, aspect, model) {
+  const focus = V(...model.focus),
+    { x: bx, y: by, z: bz } = model.bounds;
+  const hull = bx.flatMap((x) => by.flatMap((y) => bz.map((z) => V(x, y, z))));
   camera.aspect = aspect;
   const frameHalfHeight = Math.max(2.65 / aspect, 1.06);
   camera.fov = T.MathUtils.radToDeg(
-    2 * Math.atan(frameHalfHeight / (ORBIT.radius - halfTrack - 0.101)),
+    2 * Math.atan(
+      frameHalfHeight / (ORBIT.radius - model.runningGear.halfTrack - 0.101),
+    ),
   );
   camera.zoom = 1;
   camera.updateProjectionMatrix();
@@ -55,8 +54,8 @@ export function frameCamera(camera, aspect) {
     let halfX = 0,
       halfY = 0;
     for (let k = 0; k < 72; k++) {
-      placeCamera(camera, (k / 72) * 2 * Math.PI, (i / 10) * ORBIT.maxPitch);
-      for (const c of HULL) {
+      placeCamera(camera, (k / 72) * 2 * Math.PI, (i / 10) * ORBIT.maxPitch, focus);
+      for (const c of hull) {
         const { x, y } = corner.copy(c).project(camera);
         halfX = Math.max(halfX, Math.abs(x));
         halfY = Math.max(halfY, Math.abs(y));
@@ -189,89 +188,83 @@ void main() {`)
   return material;
 }
 
-export function createCar(initialPaint) {
-  const paint = new T.MeshPhysicalMaterial({
-    clearcoatRoughness: 0.145,
-    side: T.DoubleSide,
-  });
-  paint.onBeforeCompile = sweepShader;
-  applyPaint(paint, initialPaint);
-  const group = new T.Group();
-  group.add(
-    buildBody(paint),
-    buildCabin(paint),
-    buildFascias({ face, side, sideReturn }),
-    buildWheels(RUNNING_GEAR),
-  );
+export function createCar(model, initialPaint) {
+  const paint = paintMaterial();
+  return finishCar({ ...mergeCar(model.build(paint)), paint }, initialPaint);
+}
+// The page's side of a built car: the paint's sweep shader and colour.
+function finishCar(built, initialPaint) {
+  built.paint.onBeforeCompile = sweepShader;
+  applyPaint(built.paint, initialPaint);
+  return built;
+}
 
-  // Batch stationary geometry by finish and selectable region. The complete
-  // model remains raycastable with far fewer draw calls than separate spokes.
-  group.updateMatrixWorld(true);
-  const batches = new Map(),
-    materials = new Set(),
-    sourceGeometry = new Set();
-  group.traverse((o) => {
-    if (!o.isMesh) return;
-    const key = o.material.uuid + o.userData.id;
-    if (!batches.has(key))
-      batches.set(key, { material: o.material, id: o.userData.id, parts: [] });
-    batches.get(key).parts.push(o);
-    materials.add(o.material);
-    sourceGeometry.add(o.geometry);
-  });
-  const car = new T.Group();
-  for (const { material, id, parts } of batches.values()) {
-    const count = parts.reduce(
-      (n, o) => n + o.geometry.attributes.position.count,
-      0,
-    );
-    const pos = new Float32Array(count * 3),
-      normals = new Float32Array(count * 3);
-    const uv = material.map ? new Float32Array(count * 2) : null;
-    // Keep shared vertices from the body lofts, lamp lenses and tire casings.
-    // The cast rim faces already carry independent normals along their bevels.
-    let indices;
-    if (parts.some((o) => o.geometry.index)) {
-      const indexCount = parts.reduce(
-        (n, { geometry: g }) =>
-          n + (g.index?.count ?? g.attributes.position.count),
-        0,
-      );
-      indices =
-        count > 65535
-          ? new Uint32Array(indexCount)
-          : new Uint16Array(indexCount);
-    }
-    let vertex = 0,
-      index = 0;
-    for (const mesh of parts) {
-      const part = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
-      pos.set(part.attributes.position.array, vertex * 3);
-      normals.set(part.attributes.normal.array, vertex * 3);
-      if (uv) uv.set(part.attributes.uv.array, vertex * 2);
-      if (indices) {
-        const source = part.index?.array,
-          size = source?.length ?? part.attributes.position.count;
-        for (let i = 0; i < size; i++)
-          indices[index++] = vertex + (source ? source[i] : i);
-      }
-      vertex += part.attributes.position.count;
-      part.dispose();
-    }
-    const merged = new T.BufferGeometry();
-    merged.setAttribute("position", new T.BufferAttribute(pos, 3));
-    merged.setAttribute("normal", new T.BufferAttribute(normals, 3));
-    if (uv) merged.setAttribute("uv", new T.BufferAttribute(uv, 2));
-    if (indices) merged.setIndex(new T.BufferAttribute(indices, 1));
-    merged.computeBoundingBox();
-    merged.computeBoundingSphere();
-    const o = new T.Mesh(merged, material);
-    o.castShadow = o.receiveShadow = true;
-    o.userData.id = id;
-    car.add(o);
+// Built cars, kept for each model so switching back to one skips the build.
+// A kept car is lent to one viewer at a time with its studio materials back
+// on; that viewer frees the car's GPU copies when it closes and the next
+// viewer makes them again. If the kept car is still on show (a switch back
+// while the old viewer fades out), a fresh one is built instead.
+const keptCars = new Map();
+function borrowCar(model, initialPaint) {
+  const kept = keptCars.get(model.id);
+  if (kept && !kept.lent) {
+    kept.lent = true;
+    kept.car.children.forEach((mesh, i) => (mesh.material = kept.studio[i]));
+    applyPaint(kept.paint, initialPaint);
+    return kept;
   }
-  sourceGeometry.forEach((g) => g.dispose());
-  return { car, materials, paint };
+  const loan = keep(createCar(model, initialPaint), true);
+  if (!kept) keptCars.set(model.id, loan);
+  return loan;
+}
+const keep = (built, lent = false) => ({
+  ...built,
+  studio: built.car.children.map((mesh) => mesh.material),
+  lent,
+});
+
+// Build a model's car in the background (car-worker.js) and keep it, so the
+// viewer opening it next finds it ready and the page keeps animating
+// meanwhile. Resolves once it is kept; if the worker cannot run, the viewer
+// builds the car itself as before.
+let worker = null,
+  noWorker = false;
+const waiting = new Map();
+export function prepareCar(id) {
+  if (keptCars.has(id) || noWorker) return Promise.resolve();
+  if (waiting.has(id)) return waiting.get(id).promise;
+  let settle;
+  const promise = new Promise((resolve) => (settle = resolve));
+  waiting.set(id, { promise, settle });
+  try {
+    worker ??= startWorker();
+    worker.postMessage({ id });
+  } catch {
+    worker = null;
+    noWorker = true;
+    waiting.delete(id);
+    settle();
+  }
+  return promise;
+}
+function startWorker() {
+  const w = new Worker(new URL("./car-worker.js?v=worker", import.meta.url), { type: "module" });
+  w.onmessage = ({ data: { id, data } }) => {
+    if (data && !keptCars.has(id)) keptCars.set(id, keep(finishCar(unpackCar(data), paintById(id))));
+    const wait = waiting.get(id);
+    waiting.delete(id);
+    wait?.settle();
+  };
+  // A worker that cannot start or run (a site policy can block workers)
+  // leaves every build to the viewer, without trying again.
+  w.onerror = () => {
+    waiting.forEach((wait) => wait.settle());
+    waiting.clear();
+    worker = null;
+    noWorker = true;
+    w.terminate();
+  };
+  return w;
 }
 
 // An offline studio lighting rig. The softboxes appear as broad highlights in
@@ -352,7 +345,9 @@ function studioEnvironment(renderer) {
   return target;
 }
 
-function contactShadow(scene) {
+function contactShadow(scene, model) {
+  const { frontAxle, rearAxle, halfTrack } = model.runningGear,
+    [floorWidth, floorDepth] = model.shadow.size;
   const canvas = document.createElement("canvas");
   canvas.width = 768;
   canvas.height = 384;
@@ -369,13 +364,11 @@ function contactShadow(scene) {
     ctx.fillRect(-1, -1, 2, 2);
     ctx.restore();
   }
-  lobe(382, 193, 359, 133, 0.34);
-  lobe(384, 192, 317, 93, 0.65);
-  for (const x of [299, 469]) lobe(x, 192, 172, 68, 0.38);
+  for (const shape of model.shadow.lobes) lobe(...shape);
   for (const x of [frontAxle, rearAxle])
     for (const s of [-1, 1]) {
-      const cx = 384 + (x * 768) / 6.4;
-      const cy = 192 + (s * halfTrack * 384) / 3.4;
+      const cx = 384 + (x * 768) / floorWidth;
+      const cy = 192 + (s * halfTrack * 384) / floorDepth;
       lobe(cx, cy, 54, 25, 0.5);
       lobe(cx, cy, 21, 14, 0.82);
     }
@@ -387,52 +380,41 @@ function contactShadow(scene) {
     depthWrite: false,
     toneMapped: false,
   });
-  const floor = new T.Mesh(new T.PlaneGeometry(6.4, 3.4), mat);
+  const floor = new T.Mesh(new T.PlaneGeometry(floorWidth, floorDepth), mat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -0.005;
   scene.add(floor);
   return { floor, texture };
 }
 
-const sensors = {
-  nav: V(-0.7, 1.446, 0.34),
-  battery: V(-1.71, 1.148, 0.36),
-  history: V(1.6, 1.49, 0.85),
-  fl: V(frontAxle, centerY, halfTrack + 0.139),
-  fr: V(frontAxle, centerY, -halfTrack - 0.139),
-  rl: V(rearAxle, centerY, halfTrack + 0.139),
-  rr: V(rearAxle, centerY, -halfTrack - 0.139),
-};
-const views = {
-  overview: [azimuth, elevation, 1],
-  front: [-Math.PI / 2, 0.027, 1.06],
-  side: [0.018, 0.058, 1.065],
-  rear: [Math.PI / 2, 0.032, 1.04],
-  battery: [-0.76, 0.3, 1.065],
-  nav: [-0.67, 0.28, 1.08],
-  history: [0.67, 0.23, 1.05],
-  fl: [-0.46, 0.15, 1.12],
-  fr: [-Math.PI + 0.46, 0.15, 1.12],
-  rl: [0.43, 0.15, 1.12],
-  rr: [Math.PI - 0.43, 0.15, 1.12],
-};
-
 /**
- * Mount a private, self-contained WebGL vehicle viewer. onSelect(id) is called
- * by mesh hits, onProject({id:{x,y,visible}}) when the camera changes.
+ * Mount a private, self-contained WebGL viewer for `model` (a loaded model
+ * definition, such as r2.js). onSelect(id) is called by mesh hits,
+ * onProject({id:{x,y,visible}}) when the camera changes.
  * view(name), rotate(-1|1), zoom(-1|1), reset(), destroy() are synchronous.
+ * pose() returns the camera's pose; pass it as `pose` to open another viewer
+ * at the same angle, height and zoom.
  */
 export function initVehicle(
   container,
+  model,
   {
     onSelect = () => {},
     onReady = () => {},
     onProject = () => {},
     onError = () => {},
-    paint: initialPaint = DEFAULT_PAINT,
+    paint: initialPaint = paintById(model.id),
     style: initialStyle = "studio",
+    pose = null,
   } = {},
 ) {
+  const sensors = Object.fromEntries(
+    Object.entries(model.hotspots).map(([id, spot]) => [
+      id,
+      { ...spot, at: V(...spot.at) },
+    ]),
+  );
+  const views = { overview: [azimuth, elevation, 1], ...model.views };
   let renderer;
   try {
     renderer = new T.WebGLRenderer({
@@ -447,6 +429,9 @@ export function initVehicle(
       rotate() {},
       zoom() {},
       reset() {},
+      pose() {
+        return null;
+      },
       setPaint() {},
       setStyle() {},
       destroy() {},
@@ -474,8 +459,8 @@ export function initVehicle(
   scene.add(kicker);
   const fill = new T.HemisphereLight(0xe7eff1, 0xb4b2a9, 0.79);
   scene.add(fill);
-  const { car, materials, paint } = createCar(initialPaint);
-  const studioMaterials = car.children.map((mesh) => mesh.material);
+  const loan = borrowCar(model, initialPaint);
+  const { car, materials, paint, studio: studioMaterials } = loan;
   const styleMaterials = { cel: new Map(), neon: new Map() };
   scene.add(car);
   key.castShadow = true;
@@ -493,13 +478,13 @@ export function initVehicle(
   key.shadow.bias = -0.00022;
   const camera = new T.PerspectiveCamera(18, 1, 0.1, 100),
     caster = new T.Raycaster();
-  const focus = FOCUS;
+  const focus = V(...model.focus);
   let fitFor = () => 1;
-  const directions = { yaw: azimuth, pitch: elevation, scale: 1 };
+  const directions = { yaw: azimuth, pitch: elevation, scale: 1, ...pose?.target };
   const lessMotion = matchMedia("(prefers-reduced-motion: reduce)");
   // Start exactly on the loading line drawing's pose so the model fades in
-  // over it without shifting.
-  const current = { ...directions };
+  // over it without shifting, or on the pose handed over by another viewer.
+  const current = { ...directions, ...pose?.current };
   let frame = 0,
     last = 0,
     width = 0,
@@ -529,7 +514,7 @@ export function initVehicle(
       renderer.shadowMap.needsUpdate = true;
     }
     if (style === "cel" && !bodyInk) {
-      bodyInk = buildBodyInk();
+      bodyInk = model.buildInk();
       scene.add(bodyInk);
     }
     const palette = styleMaterials[style];
@@ -538,7 +523,7 @@ export function initVehicle(
       if (width >= 2 && height >= 2) outline.resize(width, height);
     }
     if (bodyInk) bodyInk.visible = style === "cel";
-    if (style !== "neon" && !shadow) shadow = contactShadow(scene);
+    if (style !== "neon" && !shadow) shadow = contactShadow(scene, model);
     if (shadow) shadow.floor.visible = style !== "neon";
     car.children.forEach((mesh, index) => {
       const studio = studioMaterials[index];
@@ -591,7 +576,7 @@ export function initVehicle(
     if (poseChanged) {
       cameraYaw = yaw;
       cameraPitch = current.pitch;
-      placeCamera(camera, cameraYaw, cameraPitch);
+      placeCamera(camera, cameraYaw, cameraPitch, focus);
     }
     if (zoomChanged) {
       camera.zoom = zoom;
@@ -612,20 +597,20 @@ export function initVehicle(
     const projected = {};
     const eye = camera.position.clone().sub(focus).normalize();
     const nearSide = clamp(eye.z / 0.5, -1, 1);
-    for (const [id, anchor] of Object.entries(sensors)) {
-      const p = anchor.clone();
+    for (const [id, spot] of Object.entries(sensors)) {
+      const p = spot.at.clone();
       let exposed;
-      if (id === "history") {
-        const hatch = T.MathUtils.smoothstep(eye.x, 0.24, 0.91);
-        p.set(
-          T.MathUtils.lerp(p.x, 2.3, hatch),
-          T.MathUtils.lerp(p.y, 0.99, hatch),
-          p.z * nearSide * (1 - hatch),
-        );
-        exposed = eye.x > -0.93;
-      } else if (id === "battery" || id === "nav") {
-        p.z *= nearSide;
-        exposed = eye.x < (id === "battery" ? 0.36 : 0.53);
+      if (spot.eyeX) {
+        if (spot.nearSide) p.z *= nearSide;
+        if (spot.tail) {
+          const hatch = T.MathUtils.smoothstep(eye.x, ...spot.tailFrom);
+          p.set(
+            T.MathUtils.lerp(p.x, spot.tail[0], hatch),
+            T.MathUtils.lerp(p.y, spot.tail[1], hatch),
+            p.z * (1 - hatch),
+          );
+        }
+        exposed = eye.x > spot.eyeX[0] && eye.x < spot.eyeX[1];
       } else {
         exposed =
           ((camera.position.z - p.z) * Math.sign(p.z)) / ORBIT.radius > 0.14 &&
@@ -652,7 +637,7 @@ export function initVehicle(
     height = nextHeight;
     if (width < 2 || height < 2) return;
     if (sizeChanged) {
-      fitFor = frameCamera(camera, width / height);
+      fitFor = frameCamera(camera, width / height, model);
       // Framing samples multiple poses. Restore the active camera on the next draw.
       cameraYaw = undefined;
     }
@@ -870,6 +855,10 @@ export function initVehicle(
       applyPaint(paint, p);
       beginSweep(SWEEP_MS, 1);
     },
+    pose() {
+      finishSpin(true);
+      return { current: { ...current }, target: { ...directions } };
+    },
     view: changeView,
     rotate,
     zoom,
@@ -907,6 +896,11 @@ export function initVehicle(
         shadow.texture.dispose();
       }
       renderer.dispose();
+      scene.remove(car);
+      loan.lent = false;
+      // Release the WebGL context now: browsers keep only about 16, and a
+      // model switch makes a new one each time.
+      renderer.forceContextLoss();
       canvas.remove();
     },
   };

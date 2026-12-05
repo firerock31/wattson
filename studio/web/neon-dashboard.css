@@ -236,16 +236,16 @@
   & dialog::backdrop { background: #0409119c; }
   & .detail-top { padding-bottom: 12px; border-bottom: 1px solid var(--stroke); }
   & .detail-inner p { color: var(--muted); }
-  & :is(.paint-menu, .style-menu, .segments, .energy-switch, .paint-transition-options,
+  & :is(.model-menu, .paint-menu, .style-menu, .segments, .energy-switch, .paint-transition-options,
       .mini-stat, .wheel-cell, .place, .current-charge, .activity-calendar) {
     background: var(--neon-control);
     border: 1px solid var(--stroke);
     border-radius: 4px;
   }
-  & :is(.paint-menu, .style-menu) { border-color: var(--neon-frame); box-shadow: 0 10px 24px #0009; }
+  & :is(.model-menu, .paint-menu, .style-menu) { border-color: var(--neon-frame); box-shadow: 0 10px 24px #0009; }
   & .segments button { color: var(--muted); }
   & :is(.energy .segments button[aria-pressed="true"], .energy-switch button[aria-pressed="true"],
-      .view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .paint-transition input:checked + span,
+      .view-tools .model-options button[aria-checked="true"], .view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .paint-transition input:checked + span,
       .activity-calendar-grid button[aria-pressed="true"], .wheel-cell[aria-pressed="true"], .place.selected) {
     color: var(--accent);
     background: var(--neon-active);

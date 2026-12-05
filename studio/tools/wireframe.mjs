@@ -1,16 +1,26 @@
-// Generates studio/web/wireframe.svg: a hidden-line drawing of the 3D R2
-// from the viewer's opening camera angle. The studio shows it while the 3D
-// model loads. Silhouettes and lights lead the finer nose-to-tail linework.
+// Generates a model's loading drawing (for the R2, studio/web/wireframe-r2.svg):
+// a hidden-line drawing of the 3D model from the viewer's opening camera angle.
+// The studio shows it while the 3D model loads. Silhouettes and lights lead the
+// finer nose-to-tail linework.
 //
-// Run from the repository root after changing the model:
-//   node studio/tools/wireframe.mjs
+// Run from the repository root after changing a model or the opening camera,
+// naming the model (an id from models.js; the default is r2):
+//   node studio/tools/wireframe.mjs r2
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as T from "../web/vendor/three.module.min.js";
 import { createCar, frameCamera, placeCamera, ORBIT } from "../web/vehicle.js";
-import { DEFAULT_PAINT } from "../web/paints.js";
+import { DEFAULT_MODEL, MODELS } from "../web/models.js";
+import { paintById } from "../web/paints.js";
 
-const OUT = fileURLToPath(new URL("../web/wireframe.svg", import.meta.url));
+const wanted = process.argv[2] ?? DEFAULT_MODEL.id;
+const entry = MODELS.find((m) => m.id === wanted);
+if (!entry) {
+  console.error(`Unknown model "${wanted}". Use one of: ${MODELS.map((m) => m.id).join(", ")}.`);
+  process.exit(1);
+}
+const model = (await entry.load()).default;
+const OUT = fileURLToPath(new URL(`../web/${entry.drawing}`, import.meta.url));
 const CREASE = Math.cos(T.MathUtils.degToRad(32)); // draw sharper folds
 const DEPTH_TOLERANCE = 0.015; // metres
 const GROUPS = 10; // draw-in stagger buckets, nose to tail
@@ -26,7 +36,7 @@ const timing = {
 const camera = new T.PerspectiveCamera(18, 1, 0.1, 100);
 let lo = 1,
   hi = 4;
-const fitAt = (a) => frameCamera(camera, a)(ORBIT.elevation);
+const fitAt = (a) => frameCamera(camera, a, model)(ORBIT.elevation);
 const narrow = fitAt(1);
 for (let i = 0; i < 40; i++) {
   const mid = (lo + hi) / 2;
@@ -36,14 +46,14 @@ for (let i = 0; i < 40; i++) {
 const ASPECT = lo;
 const W = 1600,
   H = Math.round(W / ASPECT);
-const fitFor = frameCamera(camera, ASPECT);
-placeCamera(camera, ORBIT.azimuth, ORBIT.elevation);
+const fitFor = frameCamera(camera, ASPECT, model);
+placeCamera(camera, ORBIT.azimuth, ORBIT.elevation, new T.Vector3(...model.focus));
 camera.zoom = fitFor(ORBIT.elevation);
 camera.updateProjectionMatrix();
 const eye = camera.position.clone();
 const view = camera.matrixWorldInverse;
 
-const { car } = createCar(DEFAULT_PAINT);
+const { car } = createCar(model, paintById(model.id));
 car.updateMatrixWorld(true);
 
 // Project to SVG pixels; depth is distance along the view axis.
@@ -248,10 +258,46 @@ const minX = Math.min(...xs),
   maxX = Math.max(...xs);
 const groups = Object.fromEntries(Object.keys(timing).map((layer) =>
   [layer, Array.from({ length: GROUPS }, () => [])]));
+// Drop points that sit within SIMPLIFY px of the line through their
+// neighbours (Douglas–Peucker): the drawing looks the same with far fewer.
+const SIMPLIFY = 0.25;
+function simplify(points) {
+  if (points.length < 3) return points;
+  const [ax, ay] = points[0],
+    [bx, by] = points.at(-1);
+  const dx = bx - ax,
+    dy = by - ay,
+    len = Math.hypot(dx, dy);
+  let far = 0,
+    at = 0;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, py] = points[i];
+    const d = len > 1e-9 ? Math.abs(dy * (px - ax) - dx * (py - ay)) / len : Math.hypot(px - ax, py - ay);
+    if (d > far) [far, at] = [d, i];
+  }
+  if (far <= SIMPLIFY) return [points[0], points.at(-1)];
+  return simplify(points.slice(0, at + 1)).slice(0, -1).concat(simplify(points.slice(at)));
+}
+// One decimal, no leading zero: 0.5 → .5, -0.5 → -.5.
+const num = (v) => {
+  const s = (Math.round(v * 10) / 10).toString();
+  return s === "-0" ? "0" : s.replace(/^(-?)0\./, "$1.");
+};
+// Path data with every point after the first relative to the one before,
+// measured between rounded points so the line never drifts.
+function pathData(chain) {
+  const pts = simplify(chain).map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
+  let d = `M${num(pts[0][0])} ${num(pts[0][1])}`;
+  for (let j = 1; j < pts.length; j++) {
+    const x = num(pts[j][0] - pts[j - 1][0]),
+      y = num(pts[j][1] - pts[j - 1][1]);
+    d += `${j === 1 ? "l" : x.startsWith("-") ? "" : " "}${x}${y.startsWith("-") ? "" : " "}${y}`;
+  }
+  return d;
+}
 paths.forEach(({ chain, layer }, i) => {
   const g = Math.min(GROUPS - 1, Math.floor(((xs[i] - minX) / (maxX - minX + 1e-9)) * GROUPS));
-  const d = chain.map((p, j) => `${j ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join("");
-  groups[layer][g].push(d.replace(/\.0(?=[ LM]|$)/g, ""));
+  groups[layer][g].push(pathData(chain));
 });
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" fill="none">
@@ -271,6 +317,6 @@ ${Object.entries(groups).flatMap(([layer, buckets]) => buckets.map((g, i) => {
 `;
 writeFileSync(OUT, svg);
 console.log(
-  `wireframe.svg: ${paths.length} paths from ${visible.length} visible segments, ` +
+  `${entry.drawing}: ${paths.length} paths from ${visible.length} visible segments, ` +
     `${(svg.length / 1024).toFixed(0)} KB, ${W}x${H} (aspect ${ASPECT.toFixed(3)})`,
 );

@@ -1861,8 +1861,11 @@ def generate() -> None:
         tokens = unseal(TOKENS_PATH.read_bytes())
         vehicle_name = (tokens.get("vehicle_name") or VEHICLE_NAME
                         or "My Rivian")
+        # The model saved when linking, for Studio's 3D model.
+        vehicle_model = VEHICLE_MODEL or tokens.get("model") or ""
     except Exception:
         vehicle_name = VEHICLE_NAME or "My Rivian"
+        vehicle_model = VEHICLE_MODEL
     brand = f"{vehicle_name} - {VEHICLE_MODEL}" if VEHICLE_MODEL else vehicle_name
     _is_demo = bool(os.environ.get("WATTSON_DEMO"))
     demopill = ('<span class="demo-pill">Demo data</span>'
@@ -2386,16 +2389,17 @@ def generate() -> None:
     os.replace(tmp, REPORT_PATH)      # visitors never see a half-written page
     print(f"report -> {REPORT_PATH}")
     if not _is_demo:
-        _publish_studio(vehicle_name)
+        _publish_studio(vehicle_name, vehicle_model)
 
 
-def _publish_studio(vehicle_name: str) -> None:
+def _publish_studio(vehicle_name: str, vehicle_model: str = "") -> None:
     """Refresh Wattson Studio beside this page. Never breaks the build:
     Classic stays available even if Studio's export fails."""
     try:
         import db
         from studio.export import publish
-        publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time())
+        publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time(),
+                vehicle_model=vehicle_model)
     except Exception as exc:
         print(f"studio export failed: {exc}")
 
