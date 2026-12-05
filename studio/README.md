@@ -76,9 +76,14 @@ and holds its camera framing and hotspot anchors. The R2 is modeled from
 Rivian's published dimensions (185.9 in long, 66.9 in high, 115.6 in
 wheelbase, 32 in tires): `web/r2-body.js`, `web/r2-cabin.js`,
 `web/r2-fascias.js`, and `web/r2-wheels.js`. The R1T and R1S reuse those
-builders and re-proportion them to their own published sizes
-(`web/model-stretch.js`, with shared R1 parts in `web/r1.js` and
-`web/r1-mirror.js`). The viewer is `web/vehicle.js`, and the paints for each
+builders and re-proportion them (`web/model-stretch.js`, with shared R1 parts
+in `web/r1.js` and `web/r1-mirror.js`) to Rivian's published sizes and studio
+renders at standard ride height. The R1T (217.1 in long, 135.8 in wheelbase,
+33 in tires on 20 in wheels) gets its own crew cab, door cuts, gear tunnel
+door and closed tonneau. The R1S (200.8 in long, 121.1 in wheelbase) keeps
+the R2's door and window layout and liftgate with the R1T's front end. Both
+noses follow Rivian's R1T dimension drawing, so they come out about 4 in
+shorter than the published lengths. The viewer is `web/vehicle.js`, and the paints for each
 model are in `web/paints.js`. Cars are built in a background worker
 (`web/car-worker.js`, `web/car-merge.js`); if a site's security policy blocks
 workers, the viewer builds them on the page instead.
