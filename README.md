@@ -11,10 +11,19 @@ you'll actually enjoy checking.
   </a>
 </p>
 
-## New in 0.11.0: Wattson Studio
+## New in 0.12.0: the R1T and R1S
 
-Wattson has a new home screen. **Wattson Studio** puts your car front and
-center as a 3D model you can spin, zoom, and tap. Tap a wheel for its tire
+Wattson Studio now shows the **Rivian R1T and R1S** as well as the R2. Pick
+your model from the viewer's toolbar and the car changes in place, keeping
+your camera angle. Each model has its own paint colors (thirteen for the R1)
+and tap points. Set `RIVIAN_VEHICLE_MODEL` so Studio opens on your car, and
+R1 owners can set `RIVIAN_USABLE_KWH` to their pack's usable size (see
+[Configuration](#configuration)).
+
+## Wattson Studio
+
+Since 0.11.0, Wattson's home screen is **Wattson Studio**. It puts your car
+front and center as a 3D model you can spin, zoom, and tap. Tap a wheel for its tire
 pressure, the hood for battery and range, the windshield to send a
 destination, or the cargo area for your drives. The home screen shows just
 the essentials at a glance: range, battery, tires, a battery chart, and your
@@ -147,9 +156,11 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-**Wattson Studio** (0.11.0), a new interactive home screen with a 3D car,
-day maps, and simpler views, plus safer storage for the Rivian session key.
-Wattson Classic stays available at `/classic`.
+**the R1T and R1S in Wattson Studio** (0.12.0), with a model picker, R1
+paint colors, and settings for your car's model and battery size. Before
+that, **Wattson Studio** (0.11.0) brought a new interactive home screen with
+a 3D car, day maps, and simpler views. Wattson Classic stays available at
+`/classic`.
 
 ## Quick start
 
