@@ -174,8 +174,15 @@ def atomic_write(path, data):
         temp.unlink(missing_ok=True)
 
 
+# Files earlier releases copied and Studio no longer uses (0.12.0 split the
+# R2's drawing and photo per model). Removed on upgrade.
+RETIRED = ("wireframe.svg", "car-photo.webp")
+
+
 def copy_web(target):
     """Copy Studio's files into the dashboard folder, skipping unchanged ones."""
+    for name in RETIRED:
+        (target / name).unlink(missing_ok=True)
     for asset in WEB.rglob("*"):
         if not asset.is_file() or asset.name.startswith("."):
             continue
@@ -210,18 +217,24 @@ def write_maps(target, day_paths, today):
         atomic_write(image, parts[0])
 
 
-def publish(target, db_path, vehicle_name, now, demo=None):
+def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None):
     """Write Studio into the dashboard folder `target`.
+
+    vehicle_model ("R2", "R1T" or "R1S") opens Studio on the matching 3D
+    model; it defaults to RIVIAN_VEHICLE_MODEL. The picker is visual only.
 
     demo, when given, is a dict of extra demo-only fields (sample places,
     the example charging session); it also switches Studio into demo mode,
     where sends are simulated.
     """
-    from config import LOCAL_TZ
+    from config import LOCAL_TZ, VEHICLE_MODEL
 
     target = Path(target)
     state, day_paths = read_tracker(db_path, now)
     state["vehicle_name"] = vehicle_name
+    model = (vehicle_model or VEHICLE_MODEL or "").strip()
+    if model:
+        state["vehicle_model"] = model
     if demo is not None:
         state["mode"] = "demo"
         state.update(demo)

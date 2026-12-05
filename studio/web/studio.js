@@ -1,5 +1,6 @@
 import { applyIcons } from "./icons.js?v=viewer-qa";
-import { PAINTS, paintById } from "./paints.js";
+import { PAINTS, paintById } from "./paints.js?v=r1-paints";
+import { DEFAULT_MODEL, MODELS, modelById, modelFromName } from "./models.js?v=order";
 import { navigation } from "./navigation.js?v=wattson-0.11.0";
 
 const $ = (id) => document.getElementById(id);
@@ -430,7 +431,7 @@ function render() {
   const s = state.snapshot || {};
   const name = state.vehicle_name || "";
   $("vehicle-name").textContent = name;
-  $("detail-brand-name").textContent = name ? "R2 / " + name.toUpperCase() : "R2";
+  $("detail-brand-name").textContent = name ? " / " + name.toUpperCase() : "";
   $("car-state").textContent = vehicleStatus(s);
   numberTo($("range"), s.range_mi, telemetryPlayed);
   $("soc").textContent = fmt(s.soc) + (finite(s.soc) ? "%" : "");
@@ -1166,13 +1167,122 @@ document.addEventListener("click", (e) => {
   }
 });
 
-const fallback = {
-  battery: { x: 0.45, y: 0.61, visible: true },
-  nav: { x: 0.49, y: 0.39, visible: true },
-  fl: { x: 0.46, y: 0.76, visible: true },
-  rl: { x: 0.79, y: 0.65, visible: true },
-  history: { x: 0.71, y: 0.39, visible: true },
+// The vehicle model on show (models.js): the one picked in this browser, else
+// the car's own model from the telemetry (remembered for the next visit so the
+// page opens on it), else the R2.
+const MODEL_KEY = "wattson-studio.model";
+const CAR_MODEL_KEY = "wattson-studio.car-model";
+function pickedModel() {
+  const id = readViewerSetting(MODEL_KEY);
+  return id && modelById(id).id === id ? modelById(id) : null;
+}
+let vehicleModel = pickedModel() ?? modelById(readViewerSetting(CAR_MODEL_KEY));
+const modelMenu = $("model-menu");
+const modelOptions = $("model-options");
+for (const m of MODELS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.setAttribute("role", "radio");
+  b.dataset.model = m.id;
+  b.innerHTML = "<span></span>";
+  b.firstChild.textContent = m.name;
+  if (m.available) {
+    b.onclick = () => chooseModel(m);
+    // Start building the car in the background when it is about to be picked.
+    b.onpointerenter = b.onfocus = () => prepareModel(m);
+  } else {
+    b.setAttribute("aria-disabled", "true");
+    b.insertAdjacentHTML("beforeend", "<small>Coming soon</small>");
+  }
+  modelOptions.append(b);
+}
+function prepareModel(m) {
+  if (realModel) import(VEHICLE_JS).then((v) => v.prepareCar(m.id)).catch(() => {});
+}
+// The viewer module, once the model's car is built (in the background where
+// the browser allows) and kept, so opening it does not hold up the page.
+const viewerFor = (m) => import(VEHICLE_JS).then((v) => v.prepareCar(m.id).then(() => v));
+function showModel() {
+  const { name, title } = vehicleModel;
+  $("model-title").textContent = title;
+  $("model-name").textContent = name;
+  $("model-label").textContent = name;
+  $("model").setAttribute("aria-label", `Vehicle model: ${name}`);
+  document.querySelector(".stage").setAttribute("aria-label", `Interactive ${name} vehicle`);
+  for (const b of modelOptions.children) {
+    const on = b.dataset.model === vehicleModel.id;
+    b.setAttribute("aria-checked", on);
+    b.tabIndex = on ? 0 : -1;
+  }
+}
+showModel();
+function modelMenuOpen(open) {
+  if (open) {
+    paintMenuOpen(false);
+    styleMenuOpen(false);
+  }
+  modelMenu.hidden = !open;
+  fitMenu(modelMenu);
+  $("model").setAttribute("aria-expanded", open);
+  // Fetch the models while the menu is open, so a switch starts at once.
+  if (open && realModel) {
+    import(VEHICLE_JS).catch(() => {});
+    for (const m of MODELS) if (m.available) m.load().catch(() => {});
+  }
+  if (open) modelOptions.querySelector('[aria-checked="true"]')?.focus();
+}
+function chooseModel(m) {
+  saveViewerSetting(MODEL_KEY, m.id);
+  modelMenuOpen(false);
+  $("model").focus();
+  switchModel(m);
+}
+$("model").onclick = () => modelMenuOpen(modelMenu.hidden);
+modelMenu.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    modelMenuOpen(false);
+    $("model").focus();
+    return;
+  }
+  if (["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
+    e.preventDefault();
+    const items = [...modelOptions.children];
+    const i = items.indexOf(e.target);
+    const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+    items[(i + step + items.length) % items.length].focus();
+  }
 };
+// Show another model. Once the 3D view is showing, the new car blurs in at
+// the same camera angle, height and zoom (swapViewer). Before that (or with the
+// photo instead of 3D) the viewer starts again from the new model's line
+// drawing at the opening angle. The paint picked in this browser carries over
+// when the model offers it; otherwise the model shows its default paint.
+function switchModel(m) {
+  if (!m?.available || m === vehicleModel) return;
+  vehicleModel = m;
+  paint = paintById(m.id, readViewerSetting(PAINT_KEY));
+  buildPaintOptions();
+  showPaint();
+  showModel();
+  if (scene && realModel) {
+    swapViewer();
+    return;
+  }
+  cameraView = 0;
+  $("angle-label").textContent = views[0][1];
+  startViewer();
+}
+// Show the telemetry's car model unless the person picked one here.
+function useCarModel(name) {
+  const car = modelFromName(name);
+  if (car) saveViewerSetting(CAR_MODEL_KEY, car.id);
+  else removeViewerSetting(CAR_MODEL_KEY);
+  if (!pickedModel()) switchModel(car?.available ? car : DEFAULT_MODEL);
+}
+// Hotspots over the model's photo, for browsers without WebGL.
+const photoHotspots = () => Object.fromEntries(
+  Object.entries(vehicleModel.photoHotspots).map(([id, p]) => [id, { ...p, visible: true }]),
+);
 const pins = {};
 for (const [id, label] of Object.entries({
   battery: "Battery & range",
@@ -1213,8 +1323,12 @@ function resetView() {
 }
 const poster = $("poster");
 let traceStarted = performance.now(), revealTimer;
-if (!poster.complete) {
-  poster.addEventListener("load", () => { traceStarted = performance.now(); }, { once: true });
+// Time the reveal from when the line drawing appears.
+poster.addEventListener("load", () => { traceStarted = performance.now(); });
+function showDrawing() {
+  const src = vehicleModel.drawing + "?v=light";
+  if (poster.getAttribute("src") !== src) poster.src = src;
+  poster.alt = `Line drawing of the ${vehicleModel.title} while the 3D view loads`;
 }
 function revealVehicle() {
   realModel = true;
@@ -1230,35 +1344,132 @@ function flat() {
   clearTimeout(revealTimer);
   realModel = false;
   applyDashboardTheme("studio");
-  poster.src = "car-photo.webp";
-  poster.alt = "Dark blue Rivian R2 in a front three-quarter view";
+  poster.src = vehicleModel.photo;
+  poster.alt = vehicleModel.photoAlt;
   const viewport = $("viewport");
   viewport.dataset.renderer = "photo";
   viewport.setAttribute("aria-label", "Vehicle photo and detail hotspots");
-  project(fallback);
+  project(photoHotspots());
   document.querySelector(".view-tools").hidden = true;
   cueTelemetry();
 }
-project(fallback);
-import("./vehicle.js?v=neon-tint-50")
-  .then(({ initVehicle }) => {
-    scene = initVehicle($("scene"), {
-      onSelect: (id) => {
-        if (id === "history") historyView = "list";
-        if (id in pins) openDetail(id);
-      },
-      onProject: project,
-      onError: flat,
-      paint,
-      style: renderStyle,
+project(photoHotspots());
+// Load the 3D viewer for the model on show, replacing the one already showing.
+let viewerRun = 0;
+function startViewer() {
+  const run = ++viewerRun,
+    viewport = $("viewport"),
+    old = scene,
+    showing = viewport.dataset.renderer === "webgl";
+  clearTimeout(revealTimer);
+  scene = null;
+  realModel = false;
+  if (viewport.dataset.renderer !== "photo") {
+    delete viewport.dataset.renderer;
+    showDrawing();
+  }
+  const replace = () => {
+    old?.destroy();
+    if (run === viewerRun) loadViewer(run);
+  };
+  // Let the current car fade out before its viewer is removed.
+  if (showing && !motion.matches) setTimeout(replace, 480);
+  else replace();
+}
+const VEHICLE_JS = "./vehicle.js?v=port";
+// Swap the car in place, at the same pose: the car on show eases out of
+// focus and holds there while the new model's viewer is built under it; the
+// new car then takes its place still blurred and eases into focus. Hotspots
+// fade out for the change and come back on the new car. Reduced motion swaps
+// the cars directly.
+const BLUR_OUT_MS = 170,
+  FOCUS_MS = 410;
+function swapViewer() {
+  const run = ++viewerRun,
+    old = scene,
+    leaving = $("scene").querySelector("canvas"),
+    hotspots = $("hotspots"),
+    still = motion.matches;
+  const pose = old.pose();
+  leaving?.classList.add("leaving");
+  hotspots.classList.add("switching");
+  if (!still) leaving?.classList.add("blurring");
+  const finish = () => {
+    old.destroy();
+    if (run === viewerRun) hotspots.classList.remove("switching");
+  };
+  const fail = () => {
+    old.destroy();
+    if (run !== viewerRun) return;
+    hotspots.classList.remove("switching");
+    flat();
+  };
+  const ready = () => {
+    if (still) return finish();
+    const arriving = $("scene").querySelector("canvas");
+    arriving.classList.add("arriving");
+    // Start on a fresh frame: the build can hold the clock of the frame it
+    // ran in, which would make the change jump.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        leaving?.classList.add("gone");
+        arriving.classList.add("focusing");
+        arriving.classList.remove("arriving");
+        setTimeout(() => {
+          arriving.classList.remove("focusing");
+          finish();
+        }, FOCUS_MS);
+      }),
+    );
+  };
+  Promise.all([viewerFor(vehicleModel), vehicleModel.load(), new Promise((r) => setTimeout(r, still ? 0 : BLUR_OUT_MS))])
+    .then(([{ initVehicle }, { default: model }]) => {
+      if (run !== viewerRun) {
+        old.destroy();
+        return;
+      }
+      scene = initVehicle($("scene"), model, {
+        ...viewerHandlers(run),
+        onError: fail,
+        pose,
+        onReady: ready,
+      });
+    })
+    .catch(fail);
+}
+function viewerHandlers(run) {
+  return {
+    onSelect: (id) => {
+      if (id === "history") historyView = "list";
+      if (id in pins) openDetail(id);
+    },
+    onProject: project,
+    onError: () => {
+      if (run === viewerRun) flat();
+    },
+    paint,
+    style: renderStyle,
+  };
+}
+function loadViewer(run) {
+  Promise.all([viewerFor(vehicleModel), vehicleModel.load()])
+  .then(([{ initVehicle }, { default: model }]) => {
+    if (run !== viewerRun) return;
+    scene = initVehicle($("scene"), model, {
+      ...viewerHandlers(run),
       onReady: () => {
+        if (run !== viewerRun) return;
         const hold = motion.matches || active ? 0 : Math.max(0, 520 - (performance.now() - traceStarted));
         if (hold) revealTimer = setTimeout(revealVehicle, hold);
         else revealVehicle();
       },
     });
   })
-  .catch(flat);
+  .catch(() => {
+    if (run === viewerRun) flat();
+  });
+}
+startViewer();
 // Viewer preferences are remembered in this browser.
 const PAINT_KEY = "wattson-studio.paint";
 const PAINT_TRANSITION_KEY = "wattson-studio.paint-transition";
@@ -1275,6 +1486,11 @@ function saveViewerSetting(key, value) {
     localStorage.setItem(key, value);
   } catch {}
 }
+function removeViewerSetting(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {}
+}
 const themeColor = document.querySelector('meta[name="theme-color"]');
 function applyDashboardTheme(style) {
   const page = document.documentElement;
@@ -1289,7 +1505,7 @@ const RENDER_STYLES = [
 const savedStyle = readViewerSetting(STYLE_KEY);
 let renderStyle = RENDER_STYLES.some((s) => s.id === savedStyle) ? savedStyle : "studio";
 applyDashboardTheme(renderStyle);
-let paint = paintById(readViewerSetting(PAINT_KEY));
+let paint = paintById(vehicleModel.id, readViewerSetting(PAINT_KEY));
 let paintTransition = readViewerSetting(PAINT_TRANSITION_KEY) === "spin" ? "spin" : "swipe";
 const paintMenu = $("paint-menu");
 const paintColours = $("paint-colours");
@@ -1300,17 +1516,22 @@ for (const option of paintMenu.querySelectorAll('input[name="paint-transition"]'
     saveViewerSetting(PAINT_TRANSITION_KEY, paintTransition);
   };
 }
-for (const p of PAINTS) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.setAttribute("role", "radio");
-  b.dataset.paint = p.id;
-  b.innerHTML = '<span class="paint-dot"></span><span></span>';
-  b.firstChild.style.background = p.swatch;
-  b.lastChild.textContent = p.name;
-  b.onclick = () => choosePaint(p);
-  paintColours.append(b);
+// The paint options follow the model on show.
+function buildPaintOptions() {
+  paintColours.replaceChildren();
+  for (const p of PAINTS[vehicleModel.id]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.dataset.paint = p.id;
+    b.innerHTML = '<span class="paint-dot"></span><span></span>';
+    b.firstChild.style.background = p.swatch;
+    b.lastChild.textContent = p.name;
+    b.onclick = () => choosePaint(p);
+    paintColours.append(b);
+  }
 }
+buildPaintOptions();
 function showPaint() {
   $("paint-dot").style.background = paint.swatch;
   $("paint-label").textContent = paint.name;
@@ -1321,9 +1542,29 @@ function showPaint() {
     b.tabIndex = on ? 0 : -1;
   }
 }
+// Keep an open viewer menu inside the vehicle card, which clips anything
+// beyond its edge. A colour list too tall for one column goes into two;
+// a menu that still does not fit scrolls.
+function fitMenu(menu) {
+  menu.classList.remove("paired", "scrolls");
+  menu.style.maxHeight = "";
+  if (menu.hidden) return;
+  const room = menu.getBoundingClientRect().bottom - menu.closest(".stage").getBoundingClientRect().top - 10;
+  if (menu.scrollHeight > room && menu.querySelector(".paint-colours")) menu.classList.add("paired");
+  if (menu.scrollHeight > room) {
+    menu.classList.add("scrolls");
+    menu.style.maxHeight = `${Math.max(120, room)}px`;
+    menu.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+}
+addEventListener("resize", () => [modelMenu, paintMenu, styleMenu].forEach(fitMenu));
 function paintMenuOpen(open) {
-  if (open) styleMenuOpen(false);
+  if (open) {
+    styleMenuOpen(false);
+    modelMenuOpen(false);
+  }
   paintMenu.hidden = !open;
+  fitMenu(paintMenu);
   $("paint").setAttribute("aria-expanded", open);
   if (open) paintColours.querySelector('[aria-checked="true"]')?.focus();
 }
@@ -1352,6 +1593,8 @@ paintMenu.onkeydown = (e) => {
   }
 };
 document.addEventListener("pointerdown", (e) => {
+  if (!modelMenu.hidden && !e.target.closest(".model-picker"))
+    modelMenuOpen(false);
   if (!paintMenu.hidden && !e.target.closest(".paint-picker"))
     paintMenuOpen(false);
   if (!styleMenu.hidden && !e.target.closest(".style-picker"))
@@ -1382,8 +1625,12 @@ function showStyle() {
   }
 }
 function styleMenuOpen(open) {
-  if (open) paintMenuOpen(false);
+  if (open) {
+    paintMenuOpen(false);
+    modelMenuOpen(false);
+  }
   styleMenu.hidden = !open;
+  fitMenu(styleMenu);
   $("render-style").setAttribute("aria-expanded", open);
   if (open) styleOptions.querySelector('[aria-checked="true"]')?.focus();
 }
@@ -1451,6 +1698,7 @@ async function refresh() {
     lastSignature = signature;
     setTimeZone(data.timezone);
     state = data;
+    useCarModel(data.vehicle_model);
     render();
   } catch {
     $("car-state").textContent = "Refresh unavailable";

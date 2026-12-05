@@ -1,5 +1,6 @@
 """Shared configuration for Wattson, the open-source Rivian tracker."""
 import os
+import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -93,12 +94,50 @@ SPEED_DRIVE_EPS = 0.5
 # (home wall chargers top out well under this on the R2).
 DC_FAST_MIN_KW = 20.0
 
-# Usable battery capacity (kWh) for energy math. Rivian rates the R2 at
+# Usable battery capacity (kWh) for energy math, for the R2. Rivian rates the R2 at
 # 87.9 kWh usable (their support page); the API's batteryCapacity=91.4 sits
 # between usable and the ~94 kWh gross, so all SoC-derived kWh figures use
 # 87.9. Cross-checked against the car's own trip meter (a 1.3% SoC
 # drop read ~1.1 kWh, implying ~88 kWh usable, not 91.4).
-USABLE_KWH = 87.9
+R2_USABLE_KWH = 87.9
+
+
+def _reported_kwh() -> float | None:
+    """The pack capacity the car last reported (batteryCapacity), if any."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2)
+        try:
+            row = con.execute(
+                "SELECT capacity_kwh FROM snapshots WHERE capacity_kwh > 0"
+                " ORDER BY ts DESC LIMIT 1").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return float(row[0]) if row else None
+
+
+def _usable_kwh() -> float:
+    """Usable capacity for SoC-to-kWh figures, worked out once at start.
+
+    RIVIAN_USABLE_KWH wins when set (Rivian's usable figure for your pack).
+    Otherwise an R2 uses Rivian's rated 87.9 kWh. An R1T or R1S (named in
+    RIVIAN_VEHICLE_MODEL) comes in several pack sizes, so it uses the
+    capacity the car itself reports with each poll: for the R2 that figure
+    reads about 4% above usable, so set RIVIAN_USABLE_KWH for exact numbers.
+    """
+    setting = os.environ.get("RIVIAN_USABLE_KWH", "").strip()
+    if setting:
+        return float(setting)
+    if re.search(r"R1[TS]", VEHICLE_MODEL.upper()):
+        reported = _reported_kwh()
+        if reported:
+            return reported
+    return R2_USABLE_KWH
+
+
+USABLE_KWH = _usable_kwh()
 
 # Stale-charging fix: the API's "charging" state goes stale when the car
 # sleeps mid-session. SoC is ground truth: if SoC stays flat for this many

@@ -1,7 +1,8 @@
-// R2 exterior paints, as listed in Rivian's R2 configurator. Colours are
-// tuned by eye for this studio's lighting; they are approximations, not
-// manufacturer colour data. `swatch` is the CSS colour of the picker chip.
-export const PAINTS = [
+// Exterior paints for each model, as listed in Rivian's configurator. Colours
+// are tuned by eye for this studio's lighting; they are approximations, not
+// manufacturer colour data. `swatch` is the CSS colour of the picker chip. The
+// first paint of each list is that model's default.
+const R2_PAINTS = [
   {
     id: "catalina-cove",
     name: "Catalina Cove",
@@ -79,6 +80,131 @@ export const PAINTS = [
     iridescence: 0.45,
   },
 ];
-export const DEFAULT_PAINT = PAINTS[0];
-export const paintById = (id) =>
-  PAINTS.find((p) => p.id === id) ?? DEFAULT_PAINT;
+// R1 paints, current and earlier, shared by the R1T and R1S. Colours were
+// matched to Rivian's configurator renders (Dec 4 2026), except Esker Silver,
+// Launch Green and Limestone, which it doesn't render.
+const R1_PAINTS = [
+  {
+    id: "rivian-blue",
+    name: "Rivian Blue",
+    color: 0x1e647f,
+    swatch: "#226d86",
+    metalness: 0.52,
+    roughness: 0.24,
+    clearcoat: 0.86,
+  },
+  {
+    id: "esker-silver",
+    name: "Esker Silver",
+    color: 0x9ea4a3,
+    swatch: "#a3a9a7",
+    metalness: 0.72,
+    roughness: 0.27,
+    clearcoat: 0.8,
+  },
+  {
+    id: "glacier-white",
+    name: "Glacier White",
+    color: 0xe2e3df,
+    swatch: "#ecece8",
+    metalness: 0.04,
+    roughness: 0.33,
+    clearcoat: 1,
+  },
+  {
+    id: "forest-green",
+    name: "Forest Green",
+    color: 0x3d5139,
+    swatch: "#4a5f47",
+    metalness: 0.5,
+    roughness: 0.25,
+    clearcoat: 0.82,
+  },
+  {
+    id: "half-moon-grey",
+    name: "Half Moon Grey",
+    color: 0x585858,
+    swatch: "#5e5e5e",
+    metalness: 0.55,
+    roughness: 0.26,
+    clearcoat: 0.8,
+  },
+  {
+    id: "midnight",
+    name: "Midnight",
+    color: 0x18181b,
+    swatch: "#202023",
+    metalness: 0.46,
+    roughness: 0.22,
+    clearcoat: 0.92,
+  },
+  {
+    id: "el-cap-granite",
+    name: "El Cap Granite",
+    color: 0x6e6c69,
+    swatch: "#75736f",
+    metalness: 0.6,
+    roughness: 0.26,
+    clearcoat: 0.82,
+  },
+  {
+    id: "borealis",
+    name: "Borealis",
+    color: 0x65415b,
+    swatch: "#6c4862",
+    metalness: 0.6,
+    roughness: 0.23,
+    clearcoat: 0.88,
+    // A deep plum with a slight shift at grazing angles.
+    iridescence: 0.2,
+  },
+  {
+    id: "launch-green",
+    name: "Launch Green",
+    color: 0x5f6854,
+    swatch: "#68715c",
+    metalness: 0.3,
+    roughness: 0.3,
+    clearcoat: 0.78,
+  },
+  {
+    id: "storm-blue",
+    name: "Storm Blue",
+    color: 0x636d78,
+    swatch: "#727d88",
+    metalness: 0.55,
+    roughness: 0.25,
+    clearcoat: 0.84,
+  },
+  {
+    id: "red-canyon",
+    name: "Red Canyon",
+    color: 0x9f3619,
+    swatch: "#af3e1e",
+    metalness: 0.58,
+    roughness: 0.24,
+    clearcoat: 0.86,
+  },
+  {
+    id: "limestone",
+    name: "Limestone",
+    color: 0xb2a891,
+    swatch: "#bcb29b",
+    metalness: 0.32,
+    roughness: 0.3,
+    clearcoat: 0.8,
+  },
+  {
+    id: "la-silver",
+    name: "LA Silver",
+    color: 0x8f8f95,
+    swatch: "#99979c",
+    metalness: 0.74,
+    roughness: 0.26,
+    clearcoat: 0.82,
+  },
+];
+export const PAINTS = Object.freeze({ r2: R2_PAINTS, r1t: R1_PAINTS, r1s: R1_PAINTS });
+// The paint with this id for a model, or the model's default paint.
+export const paintById = (model, id) =>
+  PAINTS[model].find((p) => p.id === id) ?? PAINTS[model][0];

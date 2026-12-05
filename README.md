@@ -21,9 +21,9 @@ the essentials at a glance: range, battery, tires, a battery chart, and your
 latest day. Everything else waits one tap away, so it stays simple until you
 want more.
 
-- **Play with your car.** Orbit the R2, switch camera angles, try all eight
-  R2 paint colors, and pick a look: 3D Studio, hand-painted Cel Shade, or a
-  glowing Neon Wireframe. Wattson remembers your choices.
+- **Play with your car.** Pick your Rivian (R2, R1T or R1S), orbit it,
+  switch camera angles, try its paint colors, and pick a look: 3D Studio,
+  hand-painted Cel Shade, or a glowing Neon Wireframe. Wattson remembers your choices.
 - **Your day, on a map.** Every day gets its own map with the routes you
   drove, plus a calendar to jump to any day in the last month.
 - **Charging history** with filters by period and place, and the cost of
@@ -299,6 +299,8 @@ instead of failing it, and the dashboard says so while it waits.
 | `RIVIAN_TIRE_TARGET_PSI` | No | Target cold tire pressure in PSI from your door-jamb placard, for Tires tile warnings (default `42`) |
 | `WATTSON_TIMEZONE` | No | IANA timezone for dashboard dates/times (default `America/Los_Angeles`) |
 | `RIVIAN_VEHICLE_NAME` | No | Your car's name in both dashboards (defaults to your Rivian account's vehicle name) |
+| `RIVIAN_VEHICLE_MODEL` | No | `R2`, `R1T` or `R1S`: which 3D model Studio opens on (defaults to the model saved when linking, then the R2). Anyone can switch models in Studio's picker; that choice is visual only |
+| `RIVIAN_USABLE_KWH` | No | Usable battery size in kWh, used to turn battery % into kWh for trips, charging and drain. Unset: 87.9 for an R2; for an R1T or R1S named in `RIVIAN_VEHICLE_MODEL`, the pack capacity your car last reported. Set it if you know your pack's usable size |
 | `WATTSON_GAS_COMPARISON_MPG` | No | MPG of the gas SUV you compare against (default `25`) |
 | `WATTSON_GAS_PRICE` | No | Pin a $/gal gas price (skips the AAA scrape; demo sets this) |
 | `WATTSON_GAS_PRICE_URL` | No | AAA gas-price page (default `https://gasprices.aaa.com?state=CA`) |
@@ -354,8 +356,8 @@ it forward: keep it open, keep it fun.
 
 Map tiles by [Esri](https://www.esri.com) (World Dark Gray
 Canvas). Wattson Studio's 3D view uses [three.js](https://threejs.org)
-(MIT). Rivian, R2, and the Rivian logo are trademarks of Rivian; the bundled
-R2 photo is Rivian's. Wattson is not affiliated with Rivian. Rivian API access via the
+(MIT). Rivian, R1T, R1S, R2, and the Rivian logo are trademarks of Rivian; the
+bundled R2, R1T and R1S photos are Rivian's. Wattson is not affiliated with Rivian. Rivian API access via the
 [rivian-python-client](https://pypi.org/project/rivian-python-client/)
 library (MIT). The send-destination protocol was reverse
 engineered by

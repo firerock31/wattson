@@ -70,22 +70,31 @@ and charging around Santa Monica; sending a destination is simulated, and
 
 ## Changing the 3D model
 
-The R2 is modeled from Rivian's published dimensions (185.9 in long, 66.9 in
-high, 115.6 in wheelbase, 32 in tires): `web/r2-body.js`, `web/r2-cabin.js`,
-`web/r2-fascias.js`, and `web/r2-wheels.js`. The viewer is `web/vehicle.js`,
-and the paints are in `web/paints.js`.
+Studio has three models, listed in `web/models.js`: the R1S, R1T and R2. Each
+has a definition (`web/r2.js`, `web/r1t.js`, `web/r1s.js`) that builds the car
+and holds its camera framing and hotspot anchors. The R2 is modeled from
+Rivian's published dimensions (185.9 in long, 66.9 in high, 115.6 in
+wheelbase, 32 in tires): `web/r2-body.js`, `web/r2-cabin.js`,
+`web/r2-fascias.js`, and `web/r2-wheels.js`. The R1T and R1S reuse those
+builders and re-proportion them to their own published sizes
+(`web/model-stretch.js`, with shared R1 parts in `web/r1.js` and
+`web/r1-mirror.js`). The viewer is `web/vehicle.js`, and the paints for each
+model are in `web/paints.js`. Cars are built in a background worker
+(`web/car-worker.js`, `web/car-merge.js`); if a site's security policy blocks
+workers, the viewer builds them on the page instead.
 
-While the model loads, Studio shows a line drawing, `web/wireframe.svg`.
-Regenerate it after changing the model or the opening camera:
+While a model loads, Studio shows its line drawing (`web/wireframe-r2.svg`,
+`web/wireframe-r1t.svg`, `web/wireframe-r1s.svg`). Regenerate a drawing after
+changing its model or the opening camera:
 
 ```bash
-node studio/tools/wireframe.mjs
+node studio/tools/wireframe.mjs r2
 ```
 
 When editing `web/studio.js` or `web/navigation.js`, change the `?v=` tag
 where they are loaded (`web/index.html` and the top of `web/studio.js`) so
 browsers fetch the new file.
 
-Browsers without WebGL see `web/car-photo.webp` instead of the 3D model, with
-the same hotspots. The bundled three.js is covered by
+Browsers without WebGL see a photo of the model (`web/r2.webp`, `web/r1t.webp`,
+`web/r1s.webp`) instead of the 3D model, with the same hotspots. The bundled three.js is covered by
 `web/vendor/THREE-LICENSE.txt`.

@@ -11,32 +11,61 @@ function ease(a, b, x) {
   return k * k * (3 - 2 * k);
 }
 
-// The A-pillar is nearly straight in elevation. Only the last few
-// centimetres turn into the roof. The D-pillar has a broader heel.
-const frontSide = (v) => -0.949 + 0.671 * v + 0.049 * v ** 6;
-const rearSide = (v) => 2.186 - 0.078 * v - 0.050 * v ** 4;
+// The greenhouse's shape. Another model built from this cabin (see r1t.js)
+// passes its own; buildCabin uses it while it builds.
+export const R2_CABIN = Object.freeze({
+  name: "R2 greenhouse",
+  // The A-pillar is nearly straight in elevation. Only the last few
+  // centimetres turn into the roof. The D-pillar has a broader heel.
+  frontSide: (v) => -0.949 + 0.671 * v + 0.049 * v ** 6,
+  rearSide: (v) => 2.186 - 0.078 * v - 0.050 * v ** 4,
+  // Height of the glass base along the cabin (u from front to rear).
+  sill: (u, bow) =>
+    1.147 + 0.096 * u + 0.012 * ease(0.63, 0.83, u) - 0.003 * (1 - u) * bow * bow,
+  // How far the windshield's centre runs ahead of its pillars at the base and
+  // top, how far the back glass bows out, and the spoiler.
+  frontBow: [0.216, 0.147],
+  rearBow: [0.086, 0.067],
+  spoiler: true,
+  // Side aperture edges along the cabin at height v: B-pillar centre, rear
+  // door glass end, rear door shut line, quarter window start and end.
+  side: (v, d) => ({
+    b: mix(0.205, 0.302, v),
+    closeC: mix(1.008, 1.036, v) - roundInset(v, 0.03, 0.976, 0.062, 0.024),
+    c: mix(1.155, 1.14, v),
+    openC: mix(1.393, 1.326, v) + roundInset(v, 0.091, 0.976, 0.063, 0.032),
+    closeD: d - 0.107 - roundInset(v, 0.091, 0.976, 0.045, 0.067),
+  }),
+  // Back glass: its base and top on the end face, and its half-width.
+  rearGlass: { lower: 0.026, upper: 0.86, width: 0.872 },
+  mirrorX: -0.592,
+  // How far the roof's rear edge drops toward the back glass, and the roof
+  // radius there (the R2's is the same all round).
+  roofDrop: 0,
+  rearRound: 0.05,
+});
+let spec = R2_CABIN;
+const frontSide = (v) => spec.frontSide(v);
+const rearSide = (v) => spec.rearSide(v);
 
 function shell(u, n, v) {
   const bow = Math.sqrt(Math.max(0, 1 - n * n));
   const camber = Math.sin(PI * v);
   const front =
-    frontSide(v) - mix(0.216, 0.147, v) * bow - 0.022 * camber * bow;
+    frontSide(v) - mix(...spec.frontBow, v) * bow - 0.022 * camber * bow;
   // The spoiler projects at the header only. Keep the reflection across
   // the back glass continuous all the way down to the liftgate.
-  const spoiler = 0.037 * ease(0.89, 0.97, v);
-  const rear = rearSide(v) + (mix(0.086, 0.067, v) + spoiler) * bow;
+  const spoiler = spec.spoiler ? 0.037 * ease(0.89, 0.97, v) : 0;
+  const rear = rearSide(v) + (mix(...spec.rearBow, v) + spoiler) * bow;
   const crown = Math.sin(PI * u);
-  const sill =
-    1.147 +
-    0.096 * u +
-    0.012 * ease(0.63, 0.83, u) -
-    0.003 * (1 - u) * bow * bow;
+  const sill = spec.sill(u, bow);
   const eave =
     1.631 +
     0.012 * u +
     0.01 * crown +
     0.02 * bow * bow -
-    0.01 * ease(0.8, 1, u);
+    0.01 * ease(0.8, 1, u) -
+    spec.roofDrop * ease(0.84, 1, u);
   const lowerWidth = 0.874 - 0.005 * u + 0.02 * crown;
   const upperWidth = 0.709 + 0.013 * u + 0.032 * crown;
   return vec(
@@ -55,7 +84,7 @@ function rim(u, n, bend) {
   const lift = 0.031 * Math.sin(a);
   p.addScaledVector(tangent, lift / tangent.y);
   const inward = 1 - Math.cos(a);
-  p.x += inward * 0.05 * (1 - 2 * u);
+  p.x += inward * mix(0.05, spec.rearRound, ease(0.75, 1, u)) * (1 - 2 * u);
   p.z -= inward * 0.032 * n;
   return p;
 }
@@ -144,8 +173,7 @@ function sideShell(group, sign, m) {
   function edges(v) {
     const a = frontSide(v),
       d = rearSide(v);
-    const b = mix(0.205, 0.302, v);
-    const c = mix(1.155, 1.14, v);
+    const { b, c, closeC, openC, closeD } = spec.side(v, d);
     const frit = 0.008;
     const openA =
       a +
@@ -154,11 +182,6 @@ function sideShell(group, sign, m) {
       roundInset(v, lower, upper, 0.014, 0.035);
     const closeB = b - 0.062 - roundInset(v, lower, upper, 0.013, 0.014);
     const openB = b + 0.064 + roundInset(v, lower, upper, 0.016, 0.013);
-    const closeC =
-      mix(1.008, 1.036, v) - roundInset(v, lower, upper, 0.062, 0.024);
-    const openC =
-      mix(1.393, 1.326, v) + roundInset(v, quarterLower, upper, 0.063, 0.032);
-    const closeD = d - 0.107 - roundInset(v, quarterLower, upper, 0.045, 0.067);
     return [
       a,
       openA - frit,
@@ -253,11 +276,12 @@ function endShell(group, rear, m) {
   const id = rear ? "history" : "nav";
   const name = rear ? "backlight" : "windscreen";
   const skin = (u, v) => shell(rear ? 1 : 0, Math.sin((u - 0.5) * PI), v);
-  const lower = 0.026,
-    upper = rear ? 0.86 : 0.957;
+  const lower = rear ? spec.rearGlass.lower : 0.026,
+    upper = rear ? spec.rearGlass.upper : 0.957;
   function glazingWidth(v) {
     return (
-      (rear ? 0.872 : 0.952) - roundInset(v, lower, upper, 0.058, 0.087) / 0.84
+      (rear ? spec.rearGlass.width : 0.952) -
+      roundInset(v, lower, upper, 0.058, 0.087) / 0.84
     );
   }
   // s is proportional to the angle around the windscreen so its curved ends
@@ -269,7 +293,7 @@ function endShell(group, rear, m) {
     [lower + 0.012, upper - 0.02, "open"],
     [upper - 0.02, upper, "frit"],
   ];
-  if (rear)
+  if (rear && spec.spoiler)
     rows.push(
       [upper, 0.897, "frame"],
       [0.897, 0.945, "slot"],
@@ -485,7 +509,7 @@ function signedPower(x, p) {
 function mirror(group, sign, m) {
   // A tapered pedestal rises into the body-colored cap. The reverse face is
   // inset into a common rounded bezel, with the glass aimed back and out.
-  const cx = -0.592,
+  const cx = spec.mirrorX,
     cy = 1.243,
     cz = 0.9978;
   const stem = (u, t) => {
@@ -557,9 +581,17 @@ function mirror(group, sign, m) {
   }
 }
 
-export function buildCabin(paint) {
+export function buildCabin(paint, shape = R2_CABIN) {
+  spec = shape;
+  try {
+    return build(paint);
+  } finally {
+    spec = R2_CABIN;
+  }
+}
+function build(paint) {
   const group = new T.Group();
-  group.name = "R2 greenhouse";
+  group.name = spec.name;
   const m = {
     paint,
     roof: finish(0x202429, 0.2, 0.27, {
@@ -610,6 +642,8 @@ export function buildCabin(paint) {
   };
   m.frit.userData.neonLine = 0.28;
   m.seam.userData.neonLine = 0.39;
+  // Side glass, for details another model lays onto it (see r1s.js).
+  m.glass.userData.glass = m.privacy.userData.glass = true;
   // An opaque pane and roof have dark inner faces, visible through the
   // windscreen at grazing angles. This keeps the cabin enclosed on orbit.
   for (const material of [
@@ -627,7 +661,10 @@ export function buildCabin(paint) {
   endShell(group, true, m);
   roofAndSill(group, m);
   cabinSilhouettes(group, m);
-  mirror(group, 1, m);
-  mirror(group, -1, m);
+  // A model with its own mirrors (the R1's) sets `mirrors: false`.
+  if (spec.mirrors !== false) {
+    mirror(group, 1, m);
+    mirror(group, -1, m);
+  }
   return group;
 }

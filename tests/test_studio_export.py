@@ -89,5 +89,31 @@ class StudioExportTests(unittest.TestCase):
         self.assertEqual((self.www / "studio.js").stat().st_mtime_ns, before)
 
 
+    def test_vehicle_model_is_published_when_known(self):
+        export.publish(self.www, self.db_path, "Test Car", NOW, vehicle_model="R1T")
+        self.assertEqual(self.read()["vehicle_model"], "R1T")
+        with mock.patch("config.VEHICLE_MODEL", ""):
+            export.publish(self.www, self.db_path, "Test Car", NOW)
+        self.assertNotIn("vehicle_model", self.read())
+
+    def test_every_model_ships_its_drawing_and_photo(self):
+        export.publish(self.www, self.db_path, "Test Car", NOW)
+        models = (self.www / "models.js").read_text()
+        for model in ("r2", "r1t", "r1s"):
+            self.assertTrue((self.www / f"{model}.js").is_file(), model)
+            self.assertTrue((self.www / f"{model}.webp").is_file(), model)
+            self.assertTrue((self.www / f"wireframe-{model}.svg").is_file(), model)
+            self.assertIn(f'"wireframe-{model}.svg"', models)
+        self.assertTrue((self.www / "car-worker.js").is_file())
+
+    def test_retired_files_are_removed_on_publish(self):
+        self.www.mkdir(parents=True)
+        for name in export.RETIRED:
+            (self.www / name).write_text("old")
+        export.publish(self.www, self.db_path, "Test Car", NOW)
+        for name in export.RETIRED:
+            self.assertFalse((self.www / name).exists(), name)
+
+
 if __name__ == "__main__":
     unittest.main()

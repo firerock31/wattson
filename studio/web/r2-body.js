@@ -53,7 +53,7 @@ function profile(points) {
   };
 }
 
-const belt = profile([
+export const belt = profile([
   [-HALF_LENGTH, 1.09],
   [-2.16, 1.094],
   [-1.88, 1.1],
@@ -285,7 +285,7 @@ function crown(x, n) {
     (0.047 + 0.01 * (1 - a * a) + hood * (0.024 * swage - 0.012 * (1 - a * a)))
   );
 }
-function deck(x, n) {
+export function deck(x, n) {
   // Make all four edges coincide with the actual end/flank skins, including
   // the swept-back front corners and the crown of the liftgate.
   const fromFront = clamp((-0.99 - x) / (HALF_LENGTH - 0.99), 0, 1);
@@ -420,7 +420,16 @@ const panelJoints = [
     [-1.19, 1.068], [-0.919, 1.082]], 0.0029, "battery"],
 ];
 
-export function buildBody(paint) {
+// Another model built from this body (see r1t.js) can supply its own door
+// shut lines, handles and charge door; the defaults are the R2's.
+const R2_HANDLES = [
+  [0.016, 1.027, "nav"],
+  [0.952, 1.051, "history"],
+];
+export function buildBody(
+  paint,
+  { joints = panelJoints, handles = R2_HANDLES, chargeDoor = true } = {},
+) {
   const body = new T.Group();
   const trim = standard(0x282a2b, 0.12, 0.48);
   const liner = standard(0x141617, 0.025, 0.88);
@@ -528,7 +537,7 @@ export function buildBody(paint) {
     }
     // Door shut lines follow the C-pillar and the rear wheel opening. Their
     // width is measured on the sheet metal, keeping the seams flush at grazing angles.
-    for (const [points, width, id] of panelJoints) joint(points, width, id);
+    for (const [points, width, id] of joints) joint(points, width, id);
 
     function handle(x, y, id) {
       // Shallow recessed pocket and body-colored flush paddle, wrapped to the door.
@@ -560,8 +569,7 @@ export function buildBody(paint) {
       capsule(0.157, 0.03, 0.0027, handleShadow, 0);
       capsule(0.145, 0.02, 0.0049, paint, 0.0004);
     }
-    handle(0.016, 1.027, "nav");
-    handle(0.952, 1.051, "history");
+    for (const [x, y, id] of handles) handle(x, y, id);
 
     const marker = (x, y, dx, dy) => {
       const length = Math.hypot(dx, dy),
@@ -586,7 +594,7 @@ export function buildBody(paint) {
     marker(frontAxle - 0.523, 0.643, 0.026, 0.079);
     marker(frontAxle + 0.494, 0.664, 0.049, 0.001);
 
-    if (s > 0) {
+    if (s > 0 && chargeDoor) {
       joint(
         [
           [1.91, 0.892],
@@ -697,7 +705,7 @@ export function buildBody(paint) {
 
 // Painted strokes follow the same surface samplers as the body panels.
 // They live on a separate group so the studio finish and raycasts use the base model.
-export function buildBodyInk() {
+export function buildBodyInk({ joints = panelJoints } = {}) {
   const group = new T.Group();
   const dark = [], light = [];
 
@@ -731,7 +739,7 @@ export function buildBodyInk() {
       p.y += 0.004;
       return p;
     };
-    for (const [points] of panelJoints) stroke(dark, flank, points, 0.022, 0.64, sign + points[0][0]);
+    for (const [points] of joints) stroke(dark, flank, points, 0.022, 0.64, sign + points[0][0]);
 
     for (const axle of [frontAxle, rearAxle]) {
       const arch = molding.map(([x, y]) => [axle + x, y + 0.013]);

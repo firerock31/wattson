@@ -181,13 +181,13 @@
     border: 1px solid #a99c80;
     border-radius: 4px;
   }
-  & :is(.paint-menu, .style-menu) {
+  & :is(.model-menu, .paint-menu, .style-menu) {
     background: var(--surface);
     border: 2px solid var(--ink);
     border-radius: 4px;
     box-shadow: 3px 3px 0 var(--ink);
   }
-  & :is(.view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .paint-transition input:checked + span,
+  & :is(.view-tools .model-options button[aria-checked="true"], .view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .paint-transition input:checked + span,
       .energy-switch button[aria-pressed="true"], .activity-calendar-grid button[aria-pressed="true"],
       .wheel-cell[aria-pressed="true"], .place.selected) {
     background: var(--cel-blue);

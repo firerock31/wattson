@@ -26,9 +26,9 @@
         }, 2600);
       }
     </script>
-    <link rel="stylesheet" href="studio.css?v=style-picker" />
-    <link rel="stylesheet" href="neon-dashboard.css?v=style-picker" />
-    <link rel="stylesheet" href="cel-dashboard.css?v=style-picker" />
+    <link rel="stylesheet" href="studio.css?v=menu-fit" />
+    <link rel="stylesheet" href="neon-dashboard.css?v=model-picker" />
+    <link rel="stylesheet" href="cel-dashboard.css?v=model-picker" />
   </head>
   <body>
     <a href="#main" class="skip">Skip to vehicle</a>
@@ -93,7 +93,7 @@
                 <div class="eyebrow">
                   <span class="accent-line"></span> VEHICLE EXPLORER
                 </div>
-                <h1>Rivian R2<span id="vehicle-name" class="vehicle-name"></span></h1>
+                <h1><span id="model-title">Rivian R2</span><span id="vehicle-name" class="vehicle-name"></span></h1>
               </div>
               <span id="car-state" class="vehicle-status">Waiting</span>
             </div>
@@ -105,7 +105,7 @@
             >
               <img
                 id="poster"
-                src="wireframe.svg?v=opening"
+                src="wireframe-r2.svg?v=light"
                 alt="Line drawing of the Rivian R2 while the 3D view loads"
                 draggable="false"
                 fetchpriority="high"
@@ -115,6 +115,25 @@
             </div>
             <div class="stage-footer">
               <div class="view-tools" hidden>
+                <div class="model-picker">
+                  <button
+                    id="model"
+                    title="Change vehicle model"
+                    aria-expanded="false"
+                    aria-controls="model-menu"
+                  >
+                    <span id="model-label">R2</span>
+                  </button>
+                  <div id="model-menu" class="model-menu" hidden>
+                    <div
+                      id="model-options"
+                      class="model-options"
+                      role="radiogroup"
+                      aria-label="Vehicle model"
+                    ></div>
+                  </div>
+                </div>
+                <span class="tool-div"></span>
                 <div class="style-picker">
                   <button
                     id="render-style"
@@ -250,7 +269,7 @@
     <dialog id="detail" aria-labelledby="detail-title">
       <div class="detail-top">
         <span id="detail-brand" class="eyebrow"
-          ><span class="accent-line"></span> <span id="detail-brand-name">R2</span></span
+          ><span class="accent-line"></span> <span id="model-name">R2</span><span id="detail-brand-name"></span></span
         >
         <button type="button" id="detail-back" class="detail-back" hidden>
           <span id="detail-back-label"></span>
@@ -264,6 +283,6 @@
         <div id="detail-body"></div>
       </div>
     </dialog>
-    <script type="module" src="studio.js?v=wattson-0.11.0"></script>
+    <script type="module" src="studio.js?v=wattson-0.12.0"></script>
   </body>
 </html>
