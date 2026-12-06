@@ -49,17 +49,26 @@ class SavingsCoverageTests(unittest.TestCase):
         self.charge(1700010000, "DC", 0)
         self.charge(1700020000, "DC", None)
         page = self.render()
-        self.assertIn("1 home session<br>1 DC session", page)
-        self.assertIn("1 unpriced DC session excluded", page)
+        self.assertIn("1 home session<br>1 public session", page)
+        self.assertIn("1 unpriced public session excluded", page)
         self.assertIn("25.5 MPG; $4.50/gal", page)
 
     def test_all_unpriced_sessions_explain_how_to_include_them(self):
         self.charge(1700000000, "DC", None)
         self.charge(1700010000, "DC", None)
         page = self.render()
-        self.assertIn("2 unpriced DC sessions excluded", page)
-        self.assertIn("Enter a DC price in the charging log", page)
+        self.assertIn("2 unpriced public sessions excluded", page)
+        self.assertIn("Enter a price for public charges in the charging log", page)
         self.assertNotIn("No charges recorded yet", page)
+
+    def test_public_level2_is_priced_like_dc(self):
+        self.charge(1700000000, "AC", 0)       # free public Level 2
+        self.charge(1700010000, "AC", None)    # unpriced public Level 2
+        page = self.render()
+        self.assertIn("1 public session", page)
+        self.assertIn("1 unpriced public session excluded", page)
+        self.assertNotIn("No charges recorded yet", page)
+        self.assertIn("? add cost", page)
 
 
 if __name__ == "__main__":
