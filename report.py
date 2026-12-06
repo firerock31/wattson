@@ -34,7 +34,7 @@ from analyze import activity_segments
 from config import (HOME_LAT, HOME_LON,
                     ODOMETER_METERS_PER_UNIT,
                     USABLE_KWH, HOME_KWH_RATE, VEHICLE_NAME,
-                    VEHICLE_MODEL,
+                    VEHICLE_MODEL, model_id,
                     REPORT_PATH, TOKENS_PATH, LOCAL_TZ)
 from crypto import unseal
 from db import charge_price_info, connect
@@ -1863,12 +1863,13 @@ def generate() -> None:
         tokens = unseal(TOKENS_PATH.read_bytes())
         vehicle_name = (tokens.get("vehicle_name") or VEHICLE_NAME
                         or "My Rivian")
-        # The model saved when linking, for Studio's 3D model.
-        vehicle_model = VEHICLE_MODEL or tokens.get("model") or ""
+        # The setting or the model saved when linking (config), else the
+        # session's own copy for a link the poller has not copied over yet.
+        vehicle_model = VEHICLE_MODEL or model_id(tokens.get("model"))
     except Exception:
         vehicle_name = VEHICLE_NAME or "My Rivian"
         vehicle_model = VEHICLE_MODEL
-    brand = f"{vehicle_name} - {VEHICLE_MODEL}" if VEHICLE_MODEL else vehicle_name
+    brand = f"{vehicle_name} - {vehicle_model}" if vehicle_model else vehicle_name
     _is_demo = bool(os.environ.get("WATTSON_DEMO"))
     demopill = ('<span class="demo-pill">Demo data</span>'
                 if _is_demo else "")

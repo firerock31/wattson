@@ -226,6 +226,24 @@ def init():
                 " ('charge_prices_backfill', '1')")
 
 
+def save_vehicle_model(model) -> bool:
+    """Save the model Rivian reported when linking (meta vehicle_model),
+    so config can read it without opening the encrypted session. Returns
+    True when the saved value changed."""
+    model = str(model or "").strip()
+    if not model:
+        return False
+    init()
+    with connect() as con:
+        row = con.execute(
+            "SELECT value FROM meta WHERE key = 'vehicle_model'").fetchone()
+        if row is not None and row[0] == model:
+            return False
+        con.execute("INSERT OR REPLACE INTO meta (key, value)"
+                    " VALUES ('vehicle_model', ?)", (model,))
+    return True
+
+
 def charge_price_info(con, starts):
     """Resolve charging-price annotations for a set of session starts.
 
