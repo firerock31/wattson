@@ -11,14 +11,24 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.12.1: settings that follow your car
+
+Wattson now uses the model saved when you linked your Rivian everywhere, not
+just for Studio's 3D car. An R1T or R1S gets an R1 tire target (48 PSI) and an
+estimate of its usable battery size without any extra settings, and Classic's
+header shows the same model as Studio. If Rivian names your model in a way
+Wattson doesn't recognize, the linker and the poller's log say so. Classic's
+fuel savings also count Level 2 charging away from home once you enter what
+you paid (thanks, @gdalgas). See [CHANGELOG.md](CHANGELOG.md) for the details.
+
 ## New in 0.12.0: the R1T and R1S
 
 Wattson Studio now shows the **Rivian R1T and R1S** as well as the R2. Pick
 your model from the viewer's toolbar and the car changes in place, keeping
 your camera angle. Each model has its own paint colors (thirteen for the R1)
-and tap points. Set `RIVIAN_VEHICLE_MODEL` so Studio opens on your car, and
-R1 owners can set `RIVIAN_USABLE_KWH` to their pack's usable size (see
-[Configuration](#configuration)).
+and tap points. Studio opens on the model saved when you linked your car, or set
+`RIVIAN_VEHICLE_MODEL`, and R1 owners can set `RIVIAN_USABLE_KWH` to their
+pack's usable size (see [Configuration](#configuration)).
 
 ## Wattson Studio
 
@@ -156,7 +166,8 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-**the R1T and R1S in Wattson Studio** (0.12.0), with a model picker, R1
+settings that follow your car's model (0.12.1). Before that, **the R1T and
+R1S in Wattson Studio** (0.12.0), with a model picker, R1
 paint colors, and settings for your car's model and battery size. Before
 that, **Wattson Studio** (0.11.0) brought a new interactive home screen with
 a 3D car, day maps, and simpler views. Wattson Classic stays available at
@@ -307,11 +318,11 @@ instead of failing it, and the dashboard says so while it waits.
 |---|---|---|
 | `RIVIAN_HOME_LAT` / `RIVIAN_HOME_LON` | Yes | Home coordinates (decimal degrees), for home-charge detection |
 | `RIVIAN_HOME_KWH_RATE` | No | Your all-in $/kWh home rate, for charging cost (default `0.30`) |
-| `RIVIAN_TIRE_TARGET_PSI` | No | Target cold tire pressure in PSI from your door-jamb placard, for Tires tile warnings (default `42`) |
+| `RIVIAN_TIRE_TARGET_PSI` | No | Target cold tire pressure in PSI from your door-jamb placard, for Tires tile warnings (default `48` for an R1T or R1S, `42` for an R2) |
 | `WATTSON_TIMEZONE` | No | IANA timezone for dashboard dates/times (default `America/Los_Angeles`) |
 | `RIVIAN_VEHICLE_NAME` | No | Your car's name in both dashboards (defaults to your Rivian account's vehicle name) |
-| `RIVIAN_VEHICLE_MODEL` | No | `R2`, `R1T` or `R1S`: which 3D model Studio opens on (defaults to the model saved when linking, then the R2). Anyone can switch models in Studio's picker; that choice is visual only |
-| `RIVIAN_USABLE_KWH` | No | Usable battery size in kWh, used to turn battery % into kWh for trips, charging and drain. Unset: 87.9 for an R2; for an R1T or R1S named in `RIVIAN_VEHICLE_MODEL`, the pack capacity your car last reported. Set it if you know your pack's usable size |
+| `RIVIAN_VEHICLE_MODEL` | No | `R2`, `R1T` or `R1S`: your car's model, for its battery size, tire target, Classic's header and the 3D model Studio opens on (defaults to the model saved when linking, then the R2). Anyone can switch models in Studio's picker; that choice is visual only |
+| `RIVIAN_USABLE_KWH` | No | Usable battery size in kWh, used to turn battery % into kWh for trips, charging and drain. Unset: 87.9 for an R2; for an R1T or R1S, an estimate from the pack capacity your car last reported (scaled by about 0.96, as on the R2). Set it if you know your pack's usable size |
 | `WATTSON_GAS_COMPARISON_MPG` | No | MPG of the gas SUV you compare against (default `25`) |
 | `WATTSON_GAS_PRICE` | No | Pin a $/gal gas price (skips the AAA scrape; demo sets this) |
 | `WATTSON_GAS_PRICE_URL` | No | AAA gas-price page (default `https://gasprices.aaa.com?state=CA`) |

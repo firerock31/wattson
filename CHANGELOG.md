@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-06
+### Fixed
+- The model saved when linking now counts everywhere, not just in Studio.
+  Before, an R1T or R1S without `RIVIAN_VEHICLE_MODEL` used the R2's
+  87.9 kWh battery size and 42 PSI tire target, and Classic's header left
+  the model out. Linking now saves the model in the database; for cars
+  linked earlier, the poller copies it from the session once and restarts
+  itself. Restart the API once afterwards (`docker compose restart api`) so
+  its battery size follows.
+- An R1T or R1S without `RIVIAN_TIRE_TARGET_PSI` uses a 48 PSI tire target
+  (the R2 keeps 42). Tire options vary, so check your door-jamb placard.
+- R1 kWh figures are an estimate: the pack capacity the car reports, scaled
+  by the R2's usable-to-reported ratio (about 0.96). `RIVIAN_USABLE_KWH`
+  still gives exact numbers.
+- A model setting or saved model Wattson does not recognize is reported by
+  the linker and in the poller's log instead of quietly showing an R2.
+- Studio no longer stops using its background worker after one failure: it
+  tries once more, gives up on a build after 8 seconds, and handles a car
+  that cannot be sent back from the worker.
+- Classic's fuel savings now count Level 2 charging away from home, such as
+  a hotel or workplace charger. Every session that isn't at home is a public
+  session and works the way DC fast charging did: the charging log offers
+  "? add cost", a priced session (free ones too) counts toward savings, and
+  an unpriced one is listed as excluded. Before, these sessions were left
+  out without a word, and when they were the only ones the card said no
+  charges were recorded. Classic now agrees with Studio. If home isn't
+  recognized (no "Home" label in the Rivian app and no `RIVIAN_HOME_LAT` /
+  `RIVIAN_HOME_LON`), home charges now show "? add cost" too. Contributed
+  by @gdalgas.
+
+### Changed
+- Studio's README records where the bundled car photos come from.
+
 ## [0.12.0] - 2026-12-05
 ### Added
 - The Rivian R1T and R1S in Studio, beside the R2. A model picker leads the

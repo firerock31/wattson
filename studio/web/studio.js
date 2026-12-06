@@ -1376,7 +1376,7 @@ function startViewer() {
   if (showing && !motion.matches) setTimeout(replace, 480);
   else replace();
 }
-const VEHICLE_JS = "./vehicle.js?v=port";
+const VEHICLE_JS = "./vehicle.js?v=wattson-0.12.1";
 // Swap the car in place, at the same pose: the car on show eases out of
 // focus and holds there while the new model's viewer is built under it; the
 // new car then takes its place still blurred and eases into focus. Hotspots

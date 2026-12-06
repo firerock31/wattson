@@ -225,45 +225,50 @@ const keep = (built, lent = false) => ({
 
 // Build a model's car in the background (car-worker.js) and keep it, so the
 // viewer opening it next finds it ready and the page keeps animating
-// meanwhile. Resolves once it is kept; if the worker cannot run, the viewer
-// builds the car itself as before.
+// meanwhile. Resolves once it is kept, or when the worker fails or takes too
+// long; the viewer then builds the car itself as before.
+const WORKER_WAIT_MS = 8000;
 let worker = null,
-  noWorker = false;
+  workerFailures = 0;
 const waiting = new Map();
 export function prepareCar(id) {
-  if (keptCars.has(id) || noWorker) return Promise.resolve();
+  // A worker that fails twice in a visit (a site policy can block workers)
+  // leaves every build to the viewer from then on.
+  if (keptCars.has(id) || workerFailures >= 2) return Promise.resolve();
   if (waiting.has(id)) return waiting.get(id).promise;
   let settle;
   const promise = new Promise((resolve) => (settle = resolve));
-  waiting.set(id, { promise, settle });
+  const timer = setTimeout(() => settleWait(id), WORKER_WAIT_MS);
+  waiting.set(id, { promise, settle, timer });
   try {
     worker ??= startWorker();
     worker.postMessage({ id });
   } catch {
-    worker = null;
-    noWorker = true;
-    waiting.delete(id);
-    settle();
+    workerFailed();
   }
   return promise;
+}
+function settleWait(id) {
+  const wait = waiting.get(id);
+  waiting.delete(id);
+  if (!wait) return;
+  clearTimeout(wait.timer);
+  wait.settle();
+}
+function workerFailed() {
+  [...waiting.keys()].forEach(settleWait);
+  worker?.terminate();
+  worker = null;
+  workerFailures += 1;
 }
 function startWorker() {
   const w = new Worker(new URL("./car-worker.js?v=worker", import.meta.url), { type: "module" });
   w.onmessage = ({ data: { id, data } }) => {
     if (data && !keptCars.has(id)) keptCars.set(id, keep(finishCar(unpackCar(data), paintById(id))));
-    const wait = waiting.get(id);
-    waiting.delete(id);
-    wait?.settle();
+    settleWait(id);
   };
-  // A worker that cannot start or run (a site policy can block workers)
-  // leaves every build to the viewer, without trying again.
-  w.onerror = () => {
-    waiting.forEach((wait) => wait.settle());
-    waiting.clear();
-    worker = null;
-    noWorker = true;
-    w.terminate();
-  };
+  // A worker that cannot start, run or send its car back.
+  w.onerror = w.onmessageerror = workerFailed;
   return w;
 }
 

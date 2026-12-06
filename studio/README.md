@@ -101,5 +101,8 @@ where they are loaded (`web/index.html` and the top of `web/studio.js`) so
 browsers fetch the new file.
 
 Browsers without WebGL see a photo of the model (`web/r2.webp`, `web/r1t.webp`,
-`web/r1s.webp`) instead of the 3D model, with the same hotspots. The bundled three.js is covered by
+`web/r1s.webp`) instead of the 3D model, with the same hotspots. The R2
+photo is from rivian.com; the R1T (Forest Green) and R1S (Rivian Blue) photos
+were saved from Rivian's online configurator in December 2026 (front
+three-quarter view, transparent background, cropped, 1440 px wide). The bundled three.js is covered by
 `web/vendor/THREE-LICENSE.txt`.

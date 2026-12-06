@@ -32,15 +32,75 @@ HOME_LON = float(os.environ.get("RIVIAN_HOME_LON", "nan"))
 # Home charging cost in $/kWh, all-in for your utility rate. Used for the
 # cost shown on home charging sessions.
 HOME_KWH_RATE = float(os.environ.get("RIVIAN_HOME_KWH_RATE", "0.30"))
-# Target cold tire pressure in PSI, from the tire and loading placard on
-# the driver's door jamb. The dashboard Tires tile warns relative to this
-# target: yellow at 10% below it, red at 20% below it, yellow at 15%
-# above it (over-inflation).
-TIRE_TARGET_PSI = float(os.environ.get("RIVIAN_TIRE_TARGET_PSI", "42"))
 # Display name for the dashboard hero. Falls back to the vehicle name on
 # your Rivian account, then to a generic label.
 VEHICLE_NAME = os.environ.get("RIVIAN_VEHICLE_NAME", "")
-VEHICLE_MODEL = os.environ.get("RIVIAN_VEHICLE_MODEL", "")
+
+
+def model_id(text) -> str:
+    """"R2", "R1T" or "R1S" when the text names one (Rivian's "R1T", a
+    setting like "Rivian r1s"), else ""."""
+    found = re.search(r"\b(r1t|r1s|r2)\b", str(text or "").lower())
+    return found.group(1).upper() if found else ""
+
+
+def _saved_model() -> str:
+    """The model Rivian reported when the car was linked, as saved in the
+    database (meta key vehicle_model), or "" before the first link."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2)
+        try:
+            row = con.execute(
+                "SELECT value FROM meta WHERE key = 'vehicle_model'").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return ""
+    return (row[0] or "") if row else ""
+
+
+# The car's model, used for its battery size, tire pressure target, the
+# Classic header and the 3D model Studio opens on. RIVIAN_VEHICLE_MODEL
+# wins; otherwise the model saved when linking. "" means unknown, which
+# everything treats as an R2.
+_MODEL_SETTING = os.environ.get("RIVIAN_VEHICLE_MODEL", "").strip()
+SAVED_MODEL = _saved_model()
+VEHICLE_MODEL = model_id(_MODEL_SETTING) or model_id(SAVED_MODEL)
+
+
+def model_warning(setting: str = None, saved: str = None) -> str | None:
+    """A plain message when the model setting or the saved model can't be
+    read, else None."""
+    setting = _MODEL_SETTING if setting is None else setting
+    saved = SAVED_MODEL if saved is None else saved
+    if setting and not model_id(setting):
+        return (f"RIVIAN_VEHICLE_MODEL={setting!r} is not R2, R1T or R1S, so "
+                "it is ignored.")
+    if not model_id(setting) and saved and not model_id(saved):
+        return (f"Rivian reports this car's model as {saved!r}, which Wattson "
+                "does not recognize, so it is treated as an R2. Set "
+                "RIVIAN_VEHICLE_MODEL to R2, R1T or R1S in .env.")
+    return None
+
+
+# Target cold tire pressure in PSI, from the tire and loading placard on
+# the driver's door jamb. The dashboard Tires tile warns relative to this
+# target: yellow at 10% below it, red at 20% below it, yellow at 15%
+# above it (over-inflation). Unset, an R1T or R1S uses 48 PSI and an R2
+# (or an unknown model) 42 PSI; tire options vary, so check your placard.
+R1_TIRE_TARGET_PSI = 48.0
+R2_TIRE_TARGET_PSI = 42.0
+
+
+def _tire_target_psi() -> float:
+    setting = os.environ.get("RIVIAN_TIRE_TARGET_PSI", "").strip()
+    if setting:
+        return float(setting)
+    return R1_TIRE_TARGET_PSI if VEHICLE_MODEL.startswith("R1") else R2_TIRE_TARGET_PSI
+
+
+TIRE_TARGET_PSI = _tire_target_psi()
 # Local timezone for dashboard dates/times (IANA name).
 LOCAL_TZ = ZoneInfo(os.environ.get("WATTSON_TIMEZONE",
                                   "America/Los_Angeles"))
@@ -100,6 +160,12 @@ DC_FAST_MIN_KW = 20.0
 # 87.9. Cross-checked against the car's own trip meter (a 1.3% SoC
 # drop read ~1.1 kWh, implying ~88 kWh usable, not 91.4).
 R2_USABLE_KWH = 87.9
+R2_REPORTED_KWH = 91.4
+# An R1's reported batteryCapacity is scaled by the R2's usable/reported
+# ratio (about 0.96) to estimate its usable size. This assumes the R1
+# reports the same kind of figure as the R2, which has not been checked
+# on an R1; RIVIAN_USABLE_KWH gives exact numbers.
+REPORTED_TO_USABLE = R2_USABLE_KWH / R2_REPORTED_KWH
 
 
 def _reported_kwh() -> float | None:
@@ -122,18 +188,18 @@ def _usable_kwh() -> float:
     """Usable capacity for SoC-to-kWh figures, worked out once at start.
 
     RIVIAN_USABLE_KWH wins when set (Rivian's usable figure for your pack).
-    Otherwise an R2 uses Rivian's rated 87.9 kWh. An R1T or R1S (named in
-    RIVIAN_VEHICLE_MODEL) comes in several pack sizes, so it uses the
-    capacity the car itself reports with each poll: for the R2 that figure
-    reads about 4% above usable, so set RIVIAN_USABLE_KWH for exact numbers.
+    Otherwise an R2 uses Rivian's rated 87.9 kWh. An R1T or R1S comes in
+    several pack sizes, so it estimates from the capacity the car itself
+    reports with each poll, scaled by REPORTED_TO_USABLE; set
+    RIVIAN_USABLE_KWH for exact numbers.
     """
     setting = os.environ.get("RIVIAN_USABLE_KWH", "").strip()
     if setting:
         return float(setting)
-    if re.search(r"R1[TS]", VEHICLE_MODEL.upper()):
+    if model_id(VEHICLE_MODEL).startswith("R1"):
         reported = _reported_kwh()
         if reported:
-            return reported
+            return round(reported * REPORTED_TO_USABLE, 1)
     return R2_USABLE_KWH
 
 

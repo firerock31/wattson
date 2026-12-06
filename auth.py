@@ -145,6 +145,23 @@ async def main() -> None:
     save_tokens(tokens)
     FLAG_REAUTH.unlink(missing_ok=True)   # resume polling after a successful re-link
     print("Vehicle linked. Encrypted tokens saved.")
+    save_model(tokens.get("model"))
+
+
+def save_model(model) -> None:
+    """Keep the linked model beside the data, for battery size, tire
+    target and the dashboards. Linking never fails because of it."""
+    import config
+    import db
+    try:
+        db.save_vehicle_model(model)
+    except Exception:
+        print("Could not save the vehicle model; set RIVIAN_VEHICLE_MODEL "
+              "in .env instead.")
+        return
+    warning = config.model_warning(saved=str(model or ""))
+    if warning:
+        print(warning)
 
 
 def cli() -> None:

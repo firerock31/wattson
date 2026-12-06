@@ -24,7 +24,7 @@ BAR_TO_PSI = 14.5038
 GRAB_TIMEOUT_S = 25          # hard cap on the websocket wait
 MIN_GAP_S = 3600             # at most one grab per hour
 # Warning zones relative to the configured target (config.TIRE_TARGET_PSI,
-# env RIVIAN_TIRE_TARGET_PSI, default 42 PSI).
+# env RIVIAN_TIRE_TARGET_PSI; unset, 48 PSI for an R1T or R1S, else 42).
 LOW_WARN_PCT = 0.10          # yellow at 10% below target (37.8 PSI @ 42)
 LOW_CRIT_PCT = 0.20          # red at 20% below target (33.6 PSI @ 42; the
                              # tire-industry flat/inspect line, stricter
@@ -34,6 +34,8 @@ OVER_WARN_PCT = 0.15         # yellow at 15% above target (48.3 PSI @ 42).
                              # Yellow only: no red tier for over-inflation,
                              # since a red line would be the tire's sidewall
                              # max, which varies by tire and is not set here.
+                             # No absolute cap either: readings are often
+                             # warm, a few PSI above the cold target.
 
 POSITIONS = ("fl", "fr", "rl", "rr")
 _LIB_KEY = {

@@ -195,6 +195,24 @@ def main() -> None:
           f"errand_days={len(errands)}")
 
 
+def _sync_saved_model() -> bool:
+    """Copy the model from the encrypted session into the database when
+    it is missing or out of date (sessions linked before 0.12.1 only had
+    it in the session). True when that changes the model in use."""
+    import config
+    import crypto
+    import db
+    try:
+        model = crypto.unseal(TOKENS_PATH.read_bytes()).get("model")
+        if not model or model == config.SAVED_MODEL:
+            return False
+        changed = db.save_vehicle_model(model)
+    except Exception:
+        return False
+    return changed and not config.model_id(config._MODEL_SETTING) \
+        and config.model_id(model) != config.VEHICLE_MODEL
+
+
 def burst_main(minutes: float = 48, interval: float = 120,
                dry_run: bool = False) -> None:
     """One burst, many polls: loop for ``minutes``, polling every
@@ -228,6 +246,17 @@ def burst_main(minutes: float = 48, interval: float = 120,
         print(f"burst: previous burst still polling "
               f"(heartbeat {now - beat}s ago); exiting")
         return
+
+    if not dry_run and _sync_saved_model():
+        # Battery size and tire target are worked out when config loads,
+        # so start again to pick up the model just saved.
+        print("burst: saved the linked vehicle model; restarting", flush=True)
+        os.execv(sys.executable,
+                 [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
+    import config
+    warning = config.model_warning()
+    if warning:
+        print(f"WARNING: {warning}", flush=True)
 
     import faulthandler
     faulthandler.enable()  # traceback to stderr on segfault/abort

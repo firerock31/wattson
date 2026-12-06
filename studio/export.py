@@ -221,18 +221,19 @@ def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None):
     """Write Studio into the dashboard folder `target`.
 
     vehicle_model ("R2", "R1T" or "R1S") opens Studio on the matching 3D
-    model; it defaults to RIVIAN_VEHICLE_MODEL. The picker is visual only.
+    model; it defaults to config.VEHICLE_MODEL (the setting, else the model
+    saved when linking). The picker is visual only.
 
     demo, when given, is a dict of extra demo-only fields (sample places,
     the example charging session); it also switches Studio into demo mode,
     where sends are simulated.
     """
-    from config import LOCAL_TZ, VEHICLE_MODEL
+    from config import LOCAL_TZ, VEHICLE_MODEL, model_id
 
     target = Path(target)
     state, day_paths = read_tracker(db_path, now)
     state["vehicle_name"] = vehicle_name
-    model = (vehicle_model or VEHICLE_MODEL or "").strip()
+    model = model_id(vehicle_model) or VEHICLE_MODEL
     if model:
         state["vehicle_model"] = model
     if demo is not None:
