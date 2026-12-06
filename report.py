@@ -681,7 +681,7 @@ bracket, between polls.</p>
 </div>
 </div>
 <button id="toTop" aria-label="Back to top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-<form id="costform" method="POST" action="/api/charge-cost-form" class="offscreen"><input type="hidden" name="charge_id" id="form_charge_id"><input type="hidden" name="cost_per_kwh" id="form_cost_per_kwh"><input type="hidden" name="start_ts" id="form_start_ts"></form><div id="costmodal" class="modal-overlay hidden"><div class="cost-card"><h3 class="m0012">DC charging cost</h3><p class="sub m0012">Enter what you paid per kWh:</p><form onsubmit="saveCost();return false;" class="m0"><input id="costinput" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.48" class="field"><div class="btn-row"><button type="submit" id="costsave" class="btn-primary">Save</button><button type="button" onclick="closeCostModal()" class="btn-ghost">Cancel</button></div><div class="mt12 centered"><a class="cost-action tiny-dim" href="#" onclick="clearCost();return false;">clear entered cost</a></div></form></div></div><div id="navmodal" role="dialog" aria-modal="true" aria-label="Send destination" class="nav-overlay hidden">
+<form id="costform" method="POST" action="/api/charge-cost-form" class="offscreen"><input type="hidden" name="charge_id" id="form_charge_id"><input type="hidden" name="cost_per_kwh" id="form_cost_per_kwh"><input type="hidden" name="start_ts" id="form_start_ts"></form><div id="costmodal" class="modal-overlay hidden"><div class="cost-card"><h3 class="m0012">Public charging cost</h3><p class="sub m0012">Enter what you paid per kWh:</p><form onsubmit="saveCost();return false;" class="m0"><input id="costinput" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.48" class="field"><div class="btn-row"><button type="submit" id="costsave" class="btn-primary">Save</button><button type="button" onclick="closeCostModal()" class="btn-ghost">Cancel</button></div><div class="mt12 centered"><a class="cost-action tiny-dim" href="#" onclick="clearCost();return false;">clear entered cost</a></div></form></div></div><div id="navmodal" role="dialog" aria-modal="true" aria-label="Send destination" class="nav-overlay hidden">
 <div class="nav-card">
 <div class="row-between">
 <h3 class="m0">Send destination</h3>
@@ -1418,7 +1418,9 @@ def _charge_row_html(c: dict, scale: float, open_: bool,
             savings_bit = ('<span><b class="%s">$%.2f</b> %s '
                            '<span class="dim">($%.2f/gal)</span></span>'
                            % (_cls, abs(_save), _verb, _gp_val))
-    elif "dc" in _ctype:
+    else:
+        # Public session (DC fast or away Level 2): priced from the user's
+        # entered $/kWh, same as generate()'s savings table.
         _dc_rate = c.get("user_cost_per_kwh")
         _kwh3 = c.get("kwh_added") or 0
         _miles3 = _session_miles(c, eff)
@@ -1498,7 +1500,7 @@ def _charges_html(charges: list[dict], live: dict | None = None,
             f'{rows}</div>')
     footnote = ('<p class="note">Home charging costed at $%.2f/kWh '
                 '(set RIVIAN_HOME_KWH_RATE in .env). Away sessions show no '
-                'cost; public rates vary. Tap "? add cost" on a DC fast '
+                'cost; public rates vary. Tap "? add cost" on a public '
                 'charge to record what you paid.</p>' % HOME_KWH_RATE)
     return "".join(parts) + orphan_bit + footnote
 
@@ -1560,18 +1562,18 @@ def _fmt_money(v: float, decimals: int = 0) -> str:
     return ("-" if v < 0 else "") + s
 
 
-def _gas_subtitle(rows: list[dict], unpriced_dc: int = 0) -> str:
-    """Included home/DC sessions and any unpriced DC exclusions."""
-    n_home = sum(1 for r in rows if not r.get("is_dc"))
-    n_dc = sum(1 for r in rows if r.get("is_dc"))
+def _gas_subtitle(rows: list[dict], unpriced_public: int = 0) -> str:
+    """Included home/public sessions and any unpriced public exclusions."""
+    n_home = sum(1 for r in rows if not r.get("is_public"))
+    n_pub = sum(1 for r in rows if r.get("is_public"))
     parts = []
     if n_home:
         parts.append("%d home session%s" % (n_home, "" if n_home == 1 else "s"))
-    if n_dc:
-        parts.append("%d DC session%s" % (n_dc, "" if n_dc == 1 else "s"))
-    if unpriced_dc:
-        parts.append("%d unpriced DC session%s excluded" %
-                     (unpriced_dc, "" if unpriced_dc == 1 else "s"))
+    if n_pub:
+        parts.append("%d public session%s" % (n_pub, "" if n_pub == 1 else "s"))
+    if unpriced_public:
+        parts.append("%d unpriced public session%s excluded" %
+                     (unpriced_public, "" if unpriced_public == 1 else "s"))
     return "<br>".join(parts)
 
 
@@ -1937,7 +1939,7 @@ def generate() -> None:
     lifetime_mpk = ((agg["m"] / agg["k"])
                     if agg and agg["m"] and agg["k"] else None)
 
-    # Per-session fuel savings vs a gas SUV (home + priced DC sessions).
+    # Per-session fuel savings vs a gas SUV (home + priced public sessions).
     # Uses each charge day's gas price and the car's lifetime efficiency
     # for the miles conversion, so rows and hero always agree.
     try:
@@ -1946,22 +1948,22 @@ def generate() -> None:
         _gp = None
     _savings_rows = []
     _savings_total = 0.0
-    _unpriced_dc = 0
+    _unpriced_public = 0
     _eff = lifetime_mpk if lifetime_mpk else 3.0
     for ch in all_charges:
         ctype = (ch.get("charge_type") or "").lower()
         is_home = _is_home(ch.get("label"), ch.get("lat"), ch.get("lon")) \
             and "dc" not in ctype
         is_dc = "dc" in ctype
-        if not is_home and not is_dc:
-            continue
+        # Anything not charged at home (DC fast or away Level 2) is a
+        # public session, priced only once the user enters what they paid.
         if is_home:
             rate = HOME_KWH_RATE
         else:
             rate = ch.get("user_cost_per_kwh")
             if rate is None:
-                _unpriced_dc += 1
-                continue  # DC without an entered cost: excluded from total
+                _unpriced_public += 1
+                continue  # public, no entered cost: excluded from total
         kwh = ch.get("kwh_added") or 0
         if kwh <= 0:
             continue
@@ -1978,7 +1980,7 @@ def generate() -> None:
         _savings_rows.append({
             "date": ch_date, "kwh": kwh, "ev_cost": ev_cost,
             "gas_price": gp, "gas_cost": gas_cost, "save": save,
-            "is_dc": is_dc,
+            "is_dc": is_dc, "is_public": not is_home,
         })
     if _savings_rows:
         _srows = "".join(
@@ -2006,8 +2008,9 @@ def generate() -> None:
             '<div class="card mt16">'
             "<h3>Fuel savings by session</h3>"
             '<p class="note">'
-            + ("Enter a DC price in the charging log to compare those sessions."
-               if _unpriced_dc else
+            + ("Enter a price for public charges in the charging log to "
+               "compare those sessions."
+               if _unpriced_public else
                "No charges recorded yet to compare against gas.")
             + "</p>"
             "</div>"
@@ -2364,7 +2367,7 @@ def generate() -> None:
         "__LIFEMI__": f"{lifetime_mpk:.2f}" if lifetime_mpk else "-",
         "__GASSAVE__": (_fmt_money(int(round(_savings_total)))
                         if _savings_rows else "-"),
-        "__GASSAVESUB__": _gas_subtitle(_savings_rows, _unpriced_dc),
+        "__GASSAVESUB__": _gas_subtitle(_savings_rows, _unpriced_public),
         "__LIFESUB__": (f"{float(os.environ.get('WATTSON_DEMO_LIFETIME_MI', agg['m'])):.1f} mi tracked" if agg["m"] else ""),
         "__TRIPMONTH__": trip_month_html,
         "__TRIPS__": trips_html,

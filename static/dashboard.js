@@ -213,7 +213,7 @@ var scrollRaf=null;(function(){var ease=function(t){return t<.5?4*t*t*t:1-Math.p
 
 ;
 
-/* DC fast-charging cost entry modal. */
+/* Public charging (DC fast or away Level 2) cost entry modal. */
 var _costChargeId = null;
 var _costStartTs = null;
 var _costOpener = null;
