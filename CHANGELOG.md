@@ -11,12 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Studio shows savings vs gas. Charging history has a "Saving vs gas" tile
   beside Sessions, Energy and Total cost, so the four sit two by two, and it
-  follows the period and place you pick. Each session's details show its own
-  saving, for example "A 25 MPG gas SUV would have paid $16.98 for about 87
-  miles at $4.89/gal", or "Cost more than gas" when gas would have been
-  cheaper. Studio works it out the same way as Classic, so the totals agree.
-  A price you enter in Studio counts at once. Unpriced sessions are left out
-  of both cost and savings.
+  follows the period and place you pick. Studio works it out the same way
+  as Classic, so the totals agree. A price you enter in Studio counts at
+  once. Unpriced sessions are left out of both cost and savings.
+- A charging session's details are laid out as even tiles, one question per
+  row: Cost and Saving vs gas, then Range added and Energy added, then
+  Battery (start → end) and Price per kWh, then Duration and the new Average
+  power. Away from home the price you can edit comes first, followed by the
+  other six. The charging type moves into the date line in plain words
+  ("Level 2" or "DC fast").
 - The gas car you're compared against follows your model: a 25 MPG SUV for
   the R2, a 20 MPG pickup for the R1T and a 20 MPG SUV for the R1S. Classic's
   savings note and Studio name it. `WATTSON_GAS_COMPARISON_MPG` still sets

@@ -1684,10 +1684,7 @@ dialog[open]::backdrop {
 .price-summary .mini-stat small { display:block; margin-top:4px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
 .price-summary .sub-button { flex:none; min-height:38px; }
 /* With Saving vs gas the four totals sit two by two. */
-.charge-totals:has(.savings-stat) { grid-template-columns:repeat(2,minmax(0,1fr)); }
-.savings-detail .savings-stat { grid-column:1 / -1; }
-.savings-stat small { display:block; margin-top:4px; font-size:12px; line-height:1.4; color:var(--muted); }
-.savings-detail { display:grid; }
+.charge-totals:has(.mini-stat:nth-child(4)) { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .price-form .price-mode { margin:12px 0 14px; }
 .price-field { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; }
 .price-entry { position:relative; margin:0; }

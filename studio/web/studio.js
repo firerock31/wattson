@@ -747,17 +747,31 @@ const cost = d => finite(d.rate) && finite(d.kwh_added) ? Math.round((d.rate * d
 const gasCost = d => finite(d.gas_miles) && finite(d.gas_price) && state?.gas_mpg > 0
   ? Math.round(d.gas_miles / state.gas_mpg * d.gas_price * 100) / 100 : null;
 const saved = d => finite(cost(d)) && finite(gasCost(d)) ? Math.round((gasCost(d) - cost(d)) * 100) / 100 : null;
-const gasCar = () => fmt(state.gas_mpg) + " MPG gas " + (state.gas_vehicle || "SUV");
-function savingsStat(save, note = "") {
-  return '<div class="mini-stat savings-stat"><span>' + (save < 0 ? "Cost more than gas" : "Saving vs gas") +
-    '</span><b>' + esc(dollars(Math.abs(save))) + '</b>' + (note ? '<small>' + esc(note) + '</small>' : "") + '</div>';
+// "Saving vs gas" as a tile; with no price yet it reads "—".
+function savingsStat(save) {
+  return finite(save)
+    ? stat(save < 0 ? "Cost more than gas" : "Saving vs gas", dollars(Math.abs(save)))
+    : stat("Saving vs gas", "—");
 }
-function sessionSavings(d) {
-  const save = saved(d);
-  if (!finite(save) || priceDraft?.ts === d.start_ts) return "";
-  return '<div class="detail-block savings-detail">' + savingsStat(save,
-    "A " + gasCar() + " would have paid " + dollars(gasCost(d)) + " for about " + fmt(d.gas_miles) +
-    " miles at $" + fmt(d.gas_price, 2) + "/gal.") + '</div>';
+// "AC" and "DC fast" in plain words.
+const chargeKind = d => /dc/i.test(d.charge_type || "") ? "DC fast" : /ac/i.test(d.charge_type || "") ? "Level 2" : d.charge_type || "";
+const duration = seconds => {
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h" + (minutes % 60 ? " " + minutes % 60 + " min" : "");
+};
+// A session's tiles, one question per row: cost, what you got, the battery,
+// speed. Away from home the editable price leads instead of Cost and Price.
+function chargeStats(d) {
+  const hours = (d.end_ts - d.start_ts) / 3600;
+  const battery = finite(d.soc_start) && finite(d.soc_end) ? fmt(d.soc_start) + "% → " + fmt(d.soc_end) + "%" : "—";
+  const power = hours > 0 && finite(d.kwh_added) ? withUnit(fmt(d.kwh_added / hours, 1), " kW") : "—";
+  const range = stat("Range added", withUnit(fmt(d.gas_miles), " mi"));
+  const energy = stat("Energy added", withUnit(fmt(d.kwh_added, 1), " kWh"));
+  const speed = stat("Duration", duration(d.end_ts - d.start_ts)) + stat("Average power", power);
+  return d.home
+    ? stat("Cost", dollars(cost(d))) + savingsStat(saved(d)) + range + energy +
+      stat("Battery", battery) + stat("Price per kWh", finite(d.rate) ? "$" + fmt(d.rate, 3) : "Unpriced") + speed
+    : savingsStat(saved(d)) + range + energy + stat("Battery", battery) + speed;
 }
 const chargePlace = d => d.home ? "Home" : d.label || "Unknown location";
 const overnight = d => dayKey(d.start_ts) !== dayKey(d.end_ts);
@@ -1188,9 +1202,9 @@ function renderDetails(quiet = false) {
       when(d.start_ts) +
       " – " +
       (overnight(d) ? when(d.end_ts) + " · Overnight" : clock(d.end_ts)) +
+      (d.kind === "charge" && chargeKind(d) ? " · " + esc(chargeKind(d)) : "") +
       // Away from home the price leads, editable; home uses the home rate.
       '</p>' + (d.kind === "charge" && !d.home ? priceSection(d) : "") +
-      (d.kind === "charge" ? sessionSavings(d) : "") +
       '<div class="two-stats detail-block">' +
       (d.kind === "drive"
         ? stat("Distance", withUnit(fmt(d.miles, 1), " mi")) +
@@ -1199,13 +1213,7 @@ function renderDetails(quiet = false) {
           stat("Efficiency", d.wh_per_mi > 0 ? withUnit(fmt(1000/d.wh_per_mi,2), " mi/kWh") : "—") +
           (finite(d.avg_mph) ? stat("Average speed", withUnit(fmt(d.avg_mph), " mph")) : "") +
           (finite(d.temp_f) ? stat("Temperature", withUnit(fmt(d.temp_f), " °F")) : "")
-        : (d.home ? stat("Session cost", dollars(cost(d))) +
-            stat("Price per kWh", finite(d.rate) ? "$"+fmt(d.rate,3) : "Unpriced") : "") +
-          stat("Duration",fmt((d.end_ts-d.start_ts)/60)+" min") +
-          stat("Energy added", withUnit(fmt(d.kwh_added, 1), " kWh")) +
-          stat("Charging type", d.charge_type || "Unknown") +
-          stat("Starting charge", withUnit(fmt(d.soc_start, 1), "%")) +
-          stat("Ending charge", withUnit(fmt(d.soc_end, 1), "%"))) +
+        : chargeStats(d)) +
       "</div>";
     if (d.kind === "drive") {
       const day = days.get(d.day || dayKey(d.start_ts));
