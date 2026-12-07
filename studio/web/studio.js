@@ -739,7 +739,8 @@ const stat = (label, value) =>
 let energyView = "overview", exampleActive = false, eventOrigin = null;
 // period stays null until the person picks one; until then the ledger opens on
 // the most recent period that has sessions.
-const chargeFilter = { period: null, place: "", from: "", to: "", limit: 10 };
+// unpriced: list only the sessions without a price, to work through them.
+const chargeFilter = { period: null, place: "", from: "", to: "", limit: 10, unpriced: false };
 const dollars = value => finite(value) ? "$" + fmt(value, 2) : "Unpriced";
 const cost = d => finite(d.rate) && finite(d.kwh_added) ? Math.round((d.rate * d.kwh_added + Number.EPSILON) * 100) / 100 : null;
 const chargePlace = d => d.home ? "Home" : d.label || "Unknown location";
@@ -750,6 +751,210 @@ function chargeRow(d) {
     esc(chargePlace(d)) + '</strong><small>' + esc(when(d.start_ts)) + (overnight(d) ? ' · Overnight' : '') +
     '</small></span><span><b>' + dollars(cost(d)) + '</b><small>' + fmt(d.kwh_added,1) + ' kWh</small></span></button>';
 }
+
+// Prices for charging away from home, entered in the session's detail panel.
+// Saving uses the dashboard API that Classic's "? add cost" uses, so both
+// dashboards share one price; the demo only pretends to save.
+const PRICE_MODE_KEY = "wattson-studio.price-entry";
+const MAX_RATE = 10; // $/kWh, the API's limit
+let priceDraft = null, // { ts, mode, value } while the editor is open
+  priceStatus = null; // { ts, text, error }
+// Saved prices this page shows before the published telemetry catches up
+// (Studio's data is rebuilt every minute, separately from the API).
+const priceEdits = new Map(); // start_ts -> { rate, until }
+const priceAnnouncer = document.createElement("p");
+priceAnnouncer.className = "visually-hidden";
+priceAnnouncer.setAttribute("role", "status");
+$("detail").append(priceAnnouncer);
+
+const rateText = rate => "$" + (Math.round(rate * 1000) / 1000).toFixed(Math.round(rate * 1000) % 10 ? 3 : 2);
+const canTotal = d => finite(d.kwh_added) && d.kwh_added > 0;
+const priceMode = d => canTotal(d) &&
+  ((priceDraft?.ts === d.start_ts ? priceDraft.mode : null) ?? readViewerSetting(PRICE_MODE_KEY)) !== "rate" ? "total" : "rate";
+function lastPriceHere(d) {
+  return events.filter(e => e.kind === "charge" && !e.home && e.start_ts !== d.start_ts &&
+    finite(e.rate) && chargePlace(e) === chargePlace(d)).sort((a, b) => b.start_ts - a.start_ts)[0]?.rate;
+}
+// "$12.40", "12.4", "12,40" or ".5" -> a number; anything else -> NaN.
+function parseMoney(text) {
+  let t = String(text ?? "").trim().replace(/^\$\s*/, "");
+  if (/^\d+,\d{1,4}$/.test(t)) t = t.replace(",", ".");
+  t = t.replace(/,(?=\d{3}\b)/g, "");
+  return /^(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : NaN;
+}
+// The $/kWh a draft works out to, or an error to show.
+function draftRate(d, mode, text) {
+  if (!String(text ?? "").trim()) return { error: "Enter what you paid, or choose Free." };
+  const value = parseMoney(text);
+  if (!Number.isFinite(value)) return { error: "Enter an amount like " + (mode === "total" ? "12.40." : "0.48.") };
+  const rate = mode === "total" ? Math.round(value / d.kwh_added * 1e5) / 1e5 : value;
+  if (rate > MAX_RATE) return { error: mode === "total"
+    ? "That works out to more than $10 per kWh. Check the total."
+    : "Enter a price between $0 and $10 per kWh." };
+  return { rate };
+}
+function priceHint(d, mode, text) {
+  const { rate } = draftRate(d, mode, text);
+  if (rate === undefined || !canTotal(d)) return canTotal(d) ? "For " + fmt(d.kwh_added, 1) + " kWh added." : "";
+  return mode === "total" ? "Works out to " + rateText(rate) + " per kWh." :
+    "Works out to " + dollars(Math.round(rate * d.kwh_added * 100) / 100) + " for " + fmt(d.kwh_added, 1) + " kWh.";
+}
+function priceSection(d) {
+  const priced = finite(d.rate), status = priceStatus?.ts === d.start_ts ? priceStatus : null;
+  const statusLine = '<p class="price-status' + (status?.error ? " error" : "") + '" id="price-status">' +
+    esc(status?.text || "") + '</p>';
+  if (priced && priceDraft?.ts !== d.start_ts) {
+    return '<div class="price-panel"><div class="price-summary"><div class="mini-stat"><span>Price</span><b>' +
+      (d.rate === 0 ? "Free" : esc(dollars(cost(d)))) + '</b><small>' + (d.rate === 0 ? "$0 per kWh" : esc(rateText(d.rate)) + " per kWh") +
+      '</small></div><button type="button" class="sub-button" data-price-edit>Edit price</button></div>' + statusLine + '</div>';
+  }
+  const mode = priceMode(d);
+  const value = priceDraft?.ts === d.start_ts ? priceDraft.value
+    : priced ? (mode === "total" ? cost(d).toFixed(2) : String(d.rate)) : "";
+  const label = mode === "total" ? "Total paid" : "Price per kWh";
+  const suggestion = priced ? undefined : lastPriceHere(d);
+  const busy = priceStatus?.ts === d.start_ts && priceStatus.busy ? " disabled" : "";
+  return '<form class="price-panel price-form" id="price-form" novalidate><h3>' +
+    (priced ? "Edit price" : "What did you pay?") + '</h3>' +
+    (priced ? "" : '<p class="charge-note">Add the price to count this session in your charging costs.</p>') +
+    (canTotal(d) ? '<div class="energy-switch price-mode" role="group" aria-label="Enter the price as">' +
+      [["total", "Total paid"], ["rate", "Per kWh"]].map(([id, text]) =>
+        '<button type="button" data-price-mode="' + id + '" aria-pressed="' + (mode === id) + '"' + busy + '>' + text + '</button>').join("") +
+      '</div>' : "") +
+    '<label class="price-field" for="price-input"><span>' + label + '</span></label>' +
+    '<div class="field price-entry"><span aria-hidden="true">$</span><input id="price-input" inputmode="decimal" autocomplete="off" ' +
+    'enterkeyhint="done" placeholder="' + (mode === "total" ? "0.00" : "0.000") + '" value="' + esc(value) + '" aria-describedby="price-hint price-status"' + busy + '></div>' +
+    '<p class="charge-note price-hint" id="price-hint">' + esc(priceHint(d, mode, value)) + '</p>' +
+    (finite(suggestion) ? '<button type="button" class="text-action price-suggest" data-price-use="' + suggestion + '"' + busy + '>Use ' +
+      esc(rateText(suggestion)) + ' per kWh, your last price here</button>' : "") +
+    '<div class="price-actions"><button type="submit" class="primary"' + busy + '>Save price</button>' +
+    '<button type="button" class="sub-button" data-price-free' + busy + '>Free</button>' +
+    (priced ? '<button type="button" class="sub-button" data-price-cancel' + busy + '>Cancel</button>' : "") + '</div>' +
+    (priced ? '<button type="button" class="text-action price-clear" data-price-clear' + busy + '>Clear price</button>' : "") +
+    statusLine + '</form>';
+}
+// Show a saved price everywhere at once: the panel, history and totals.
+function applyPrice(ts, rate) {
+  for (const c of state.charges || []) if (c.start_ts === ts) c.rate = rate;
+  if (state.mode !== "demo") priceEdits.set(ts, { rate, until: Date.now() + 5 * 60000 });
+  render();
+  selectedEvent = events.find(e => e.kind === "charge" && e.start_ts === ts) ?? selectedEvent;
+}
+// Keep saved prices on screen until the published telemetry agrees.
+function applyPriceEdits(data) {
+  for (const [ts, edit] of priceEdits) {
+    const c = data.charges?.find(c => c.start_ts === ts);
+    const same = c && (c.rate === edit.rate || (finite(c.rate) && finite(edit.rate) && Math.abs(c.rate - edit.rate) < 1e-6));
+    if (!c || same || Date.now() > edit.until) priceEdits.delete(ts);
+    else c.rate = edit.rate;
+  }
+}
+async function savePrice(d, rate) {
+  const ts = d.start_ts;
+  priceStatus = { ts, busy: true, text: rate === null ? "Clearing…" : "Saving…" };
+  refreshDetails();
+  try {
+    if (state.mode === "demo") await new Promise(resolve => setTimeout(resolve, 450));
+    else {
+      const response = await fetch("/api/charge-cost", {
+        method: "POST", credentials: "same-origin", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start_ts: ts, cost_per_kwh: rate === null ? "" : rate }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = response.headers.get("content-type")?.includes("application/json") ? await response.json() : null;
+      if (!data) throw Error("Prices can’t be saved right now. Check the dashboard connection and try again.");
+      if (response.status === 401) throw Error("Sign in to the dashboard again, then save the price.");
+      if (!response.ok || !data.ok) throw Error(/between 0 and 10|valid price/.test(data.error || "")
+        ? "Enter a price between $0 and $10 per kWh." : data.error || "The price wasn’t saved. Try again.");
+    }
+    priceDraft = null;
+    applyPrice(ts, rate);
+    const text = rate === null ? "Price cleared. This session is left out of cost totals."
+      : (state.mode === "demo" ? "Saved for this preview. " : "Saved. ") + "Your charging costs include it now.";
+    priceStatus = { ts, text };
+    if (active === "event" && selectedEvent?.start_ts === ts) {
+      renderDetails(true);
+      $("detail-body").querySelector(rate === null ? "#price-input" : "[data-price-edit]")?.focus({ preventScroll: true });
+    }
+    priceAnnouncer.textContent = text;
+  } catch (error) {
+    const text = error.name === "TimeoutError" ? "Saving took too long. Check the dashboard connection and try again." : error.message;
+    priceStatus = { ts, text, error: true };
+    if (active === "event" && selectedEvent?.start_ts === ts) {
+      refreshDetails();
+      $("price-input")?.focus({ preventScroll: true });
+    }
+    priceAnnouncer.textContent = text;
+  }
+}
+$("detail-body").addEventListener("click", e => {
+  const d = selectedEvent;
+  if (active !== "event" || d?.kind !== "charge" || priceStatus?.busy) return;
+  const input = $("price-input");
+  const button = e.target.closest("[data-price-edit], [data-price-cancel], [data-price-mode], [data-price-free], [data-price-use], [data-price-clear]");
+  if (!button) return;
+  if (button.matches("[data-price-edit]")) {
+    priceDraft = { ts: d.start_ts, mode: priceMode(d), value: null };
+    priceDraft.value = priceDraft.mode === "total" ? cost(d).toFixed(2) : String(d.rate);
+    priceStatus = null;
+    renderDetails(true);
+    $("price-input")?.focus();
+    $("price-input")?.select();
+  } else if (button.matches("[data-price-cancel]")) {
+    priceDraft = null;
+    priceStatus = null;
+    renderDetails(true);
+    $("detail-body").querySelector("[data-price-edit]")?.focus();
+  } else if (button.matches("[data-price-mode]")) {
+    const mode = button.dataset.priceMode, from = priceMode(d);
+    if (mode === from) return;
+    // Carry the amount over: a total becomes its $/kWh and back. Switching
+    // straight back restores what was typed rather than a rounded figure.
+    const typed = input?.value ?? "", previous = priceDraft?.ts === d.start_ts ? priceDraft.switched : null;
+    const { rate } = draftRate(d, from, typed);
+    const value = previous?.mode === mode && previous.shown === typed ? previous.value
+      : rate === undefined ? "" : mode === "total" ? (rate * d.kwh_added).toFixed(2) : String(Math.round(rate * 1000) / 1000);
+    priceDraft = { ts: d.start_ts, mode, value, switched: { mode: from, value: typed, shown: value } };
+    saveViewerSetting(PRICE_MODE_KEY, mode);
+    if (priceStatus?.error) priceStatus = null;
+    refreshDetails();
+    $("price-input")?.focus({ preventScroll: true });
+  } else if (button.matches("[data-price-free]")) savePrice(d, 0);
+  else if (button.matches("[data-price-use]")) savePrice(d, Number(button.dataset.priceUse));
+  else if (button.matches("[data-price-clear]")) savePrice(d, null);
+});
+$("detail-body").addEventListener("input", e => {
+  const d = selectedEvent;
+  if (e.target.id !== "price-input" || !d) return;
+  const mode = priceMode(d);
+  priceDraft = { ts: d.start_ts, mode, value: e.target.value, switched: priceDraft?.switched };
+  $("price-hint").textContent = priceHint(d, mode, e.target.value);
+  if (priceStatus?.error) {
+    // The reader is fixing it: drop the error until the next save.
+    priceStatus = null;
+    $("price-status").textContent = "";
+    $("price-status").classList.remove("error");
+    e.target.removeAttribute("aria-invalid");
+  }
+});
+$("detail-body").addEventListener("submit", e => {
+  if (e.target.id !== "price-form") return;
+  e.preventDefault();
+  const d = selectedEvent;
+  if (!d || priceStatus?.busy) return;
+  const { rate, error } = draftRate(d, priceMode(d), $("price-input").value);
+  if (error) {
+    priceStatus = { ts: d.start_ts, text: error, error: true };
+    $("price-status").textContent = error;
+    $("price-status").classList.add("error");
+    $("price-input").setAttribute("aria-invalid", "true");
+    $("price-input").focus();
+    priceAnnouncer.textContent = error;
+    return;
+  }
+  savePrice(d, rate);
+});
 
 function energySwitch() {
   return '<div class="energy-switch" role="group" aria-label="Energy views">' +
@@ -784,15 +989,21 @@ function chargeLedger() {
     '</select></label>' + (custom ? ["from","to"].map(k=>'<label>' + (k==="from"?"From":"Through") +
     '<input type="date" data-filter="'+k+'" value="'+esc(f[k])+'"></label>').join("") : "") + '</div>';
   if (invalid) return filters + '<p role="status">Choose an end date on or after the start date.</p>';
+  // Unpriced sessions outside the period on show, so they can still be found.
+  const elsewhere = f.period === "All time" ? 0 : all.filter(d => !finite(cost(d)) &&
+    !((f.place === "@away" && d.home) || (f.place.startsWith("place:") && chargePlace(d) !== f.place.slice(6)))).length;
   // A missing rate means unknown cost. A recorded zero is a priced, free session.
   const priced = matches.map(cost).filter(finite), missing = matches.length-priced.length;
   const totalCost = priced.reduce((n,v)=>n+Math.round(v*100),0)/100;
   const energy = matches.every(d=>finite(d.kwh_added)) ? matches.reduce((n,d)=>n+d.kwh_added,0) : null;
   const summary = '<div class="charge-totals">' + stat("Sessions",fmt(matches.length)) + stat("Energy",withUnit(fmt(energy,1), " kWh")) +
     stat(missing ? "Known cost" : "Total cost", priced.length || !matches.length ? dollars(totalCost) : "—") + '</div>' +
-    (missing ? '<p class="charge-note">' + missing + ' unpriced ' + (missing===1?"session":"sessions") + ' excluded from cost.</p>' : "");
+    unpricedNote(missing, f.unpriced && missing, missing ? 0 : elsewhere);
+  // Once every listed session has a price, go back to showing them all.
+  if (!missing) chargeFilter.unpriced = false;
+  const listed = f.unpriced && missing ? matches.filter(d => !finite(cost(d))) : matches;
   let group = "";
-  const visible = matches.slice(0,f.limit);
+  const visible = listed.slice(0,f.limit);
   const list = visible.map(d=>{
     const label = dates(d.start_ts,{month:"long",year:"numeric"});
     const heading = group === label ? "" : '<h3>'+esc(label)+'</h3>';
@@ -800,8 +1011,21 @@ function chargeLedger() {
     return heading + chargeRow(d);
   }).join("");
   return filters + summary + (list || '<p class="empty">No charging sessions match these filters.</p>') +
-    (matches.length ? '<div class="charge-more"><small>' + visible.length + ' of ' + matches.length + ' shown</small>' +
-    (visible.length < matches.length ? '<button class="sub-button" data-more>Show next ' + Math.min(10,matches.length-visible.length) + '</button>' : "") + '</div>' : "");
+    (listed.length ? '<div class="charge-more"><small>' + visible.length + ' of ' + listed.length + ' shown</small>' +
+    (visible.length < listed.length ? '<button class="sub-button" data-more>Show next ' + Math.min(10,listed.length-visible.length) + '</button>' : "") + '</div>' : "");
+}
+function unpricedNote(missing, showing, elsewhere = 0) {
+  if (!missing && elsewhere) {
+    const sessions = elsewhere + " unpriced " + (elsewhere === 1 ? "session" : "sessions");
+    return '<p class="charge-note unpriced-note">Every session here has a price. ' + sessions + ' in other months. ' +
+      '<button type="button" class="text-action" data-unpriced="all" aria-label="Show the ' + sessions + ' from all time">Show ' +
+      (elsewhere === 1 ? "it" : "them") + '</button></p>';
+  }
+  if (!missing) return "";
+  const sessions = missing + " unpriced " + (missing === 1 ? "session" : "sessions");
+  return '<p class="charge-note unpriced-note">' + (showing
+    ? "Showing " + (missing === 1 ? "the " : "all ") + sessions + '. <button type="button" class="text-action" data-unpriced="off">Show all sessions</button>'
+    : sessions + ' excluded from cost. <button type="button" class="text-action" data-unpriced="on" aria-label="Show the ' + sessions + '">Show ' + (missing === 1 ? "it" : "them") + '</button>') + '</p>';
 }
 
 function currentCharge(s) {
@@ -942,19 +1166,18 @@ function renderDetails(quiet = false) {
       when(d.start_ts) +
       " – " +
       (overnight(d) ? when(d.end_ts) + " · Overnight" : clock(d.end_ts)) +
-      '</p><div class="two-stats detail-block">' +
+      // Away from home the price leads, editable; home uses the home rate.
+      '</p>' + (d.kind === "charge" && !d.home ? priceSection(d) : "") +
+      '<div class="two-stats detail-block">' +
       (d.kind === "drive"
         ? stat("Distance", withUnit(fmt(d.miles, 1), " mi")) +
+          stat("Duration", (d.bracketed ? "≤ " : "") + fmt((d.end_ts - d.start_ts) / 60) + " min") +
           stat("Energy used", withUnit(fmt(d.kwh_used, 1), " kWh")) +
-          stat("Efficiency", withUnit(fmt(d.wh_per_mi), " Wh/mi")) +
-          stat(
-            "Duration",
-            (d.bracketed ? "≤ " : "") +
-              fmt((d.end_ts - d.start_ts) / 60) +
-              " min",
-          )
-        : stat("Session cost", dollars(cost(d))) +
-          stat("Price per kWh", finite(d.rate) ? "$"+fmt(d.rate,3) : "Unpriced") +
+          stat("Efficiency", d.wh_per_mi > 0 ? withUnit(fmt(1000/d.wh_per_mi,2), " mi/kWh") : "—") +
+          (finite(d.avg_mph) ? stat("Average speed", withUnit(fmt(d.avg_mph), " mph")) : "") +
+          (finite(d.temp_f) ? stat("Temperature", withUnit(fmt(d.temp_f), " °F")) : "")
+        : (d.home ? stat("Session cost", dollars(cost(d))) +
+            stat("Price per kWh", finite(d.rate) ? "$"+fmt(d.rate,3) : "Unpriced") : "") +
           stat("Duration",fmt((d.end_ts-d.start_ts)/60)+" min") +
           stat("Energy added", withUnit(fmt(d.kwh_added, 1), " kWh")) +
           stat("Charging type", d.charge_type || "Unknown") +
@@ -972,6 +1195,7 @@ function renderDetails(quiet = false) {
 }
 function openDetail(key, returning = false) {
   if (key === "battery" && !returning) energyView = "overview";
+  if (key === "event" && !priceStatus?.busy) priceDraft = priceStatus = null;
   activityMonth = null;
   const dialog = $("detail");
   active = key;
@@ -1005,7 +1229,9 @@ $("detail-back").onclick = () => {
     // Telemetry can rebuild the event array while a detail stays open.
     const index = events.findIndex(event => event.kind === selectedEvent.kind && event.start_ts === selectedEvent.start_ts);
     const row = body.querySelector(`[data-event="${index}"]`);
-    const fallback = panel === "history" ? $("activity-date") : body.querySelector('[data-energy][aria-pressed="true"]');
+    // A session just priced leaves the unpriced list: go on to the next one.
+    const fallback = panel === "history" ? $("activity-date")
+      : (chargeFilter.unpriced && body.querySelector(".session-row")) || body.querySelector('[data-energy][aria-pressed="true"]');
     dialog.scrollTop = scrollTop;
     (row ?? fallback)?.focus({ preventScroll: true });
     eventOrigin = null;
@@ -1098,6 +1324,15 @@ document.addEventListener("click", (e) => {
     chargeFilter.limit += 10;
     renderDetails();
     $("detail-body").querySelectorAll(".session-row")[previous]?.focus();
+    return;
+  }
+  const unpriced = e.target.closest("[data-unpriced]");
+  if (unpriced) {
+    chargeFilter.unpriced = unpriced.dataset.unpriced !== "off";
+    if (unpriced.dataset.unpriced === "all") Object.assign(chargeFilter, { period: "All time", from: "", to: "" });
+    chargeFilter.limit = 10;
+    renderDetails();
+    $("detail-body").querySelector("[data-unpriced]")?.focus();
     return;
   }
   if (e.target.closest("[data-example]")) { exampleActive = !exampleActive; renderDetails(); $("detail-body").querySelector("[data-example]").focus(); return; }
@@ -1688,6 +1923,7 @@ async function refresh() {
     const text = await res.text();
     const data = JSON.parse(text);
     if (!["demo", "live"].includes(data.mode) || !data.snapshot) throw Error();
+    applyPriceEdits(data);
     // Same data on the same day: leave the screen alone so nothing jumps.
     const signature = text + "|" + (data.mode === "live" ? dayKey(Date.now() / 1000) : "");
     if (signature === lastSignature) {

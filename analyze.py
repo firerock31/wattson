@@ -22,6 +22,7 @@ from config import (DC_FAST_MIN_KW, USABLE_KWH, CHARGE_STALE_SOC_MINUTES,
                     ODOMETER_METERS_PER_UNIT, TRIP_MIN_SECONDS,
                     LOCAL_TZ)
 from db import connect, init, rebuild_derived
+from readings import drop_glitches
 
 DRIVE_GEARS = {"D", "DRIVE", "R", "REVERSE"}
 PARKED_GEARS = {"P", "PARK", "N", "NEUTRAL", ""}
@@ -146,6 +147,9 @@ def derive() -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     with connect() as con:
         snaps = [dict(r) for r in
                  con.execute("SELECT * FROM snapshots ORDER BY ts")]
+    # Impossible battery readings from Rivian's cloud (readings.py) would
+    # show up as phantom charges, drains or trip energy.
+    snaps = drop_glitches(snaps)
     trips, drains, charges = [], [], []
     errands = defaultdict(lambda: {"drives": 0, "miles": 0.0, "kwh": 0.0})
 
@@ -713,10 +717,11 @@ def activity_segments(now=None):
         now = datetime.now(tz=LOCAL_TZ).timestamp()
     with connect() as con:
         snaps = [dict(r) for r in con.execute(
-            "SELECT ts, lat, lon, odometer, cloud_online, soc"
+            "SELECT ts, lat, lon, odometer, cloud_online, soc, range_mi"
             " FROM snapshots ORDER BY ts")]
         charges = [dict(r) for r in con.execute(
             "SELECT start_ts, end_ts FROM charges ORDER BY start_ts")]
+    snaps = drop_glitches(snaps)
 
     # Raw per-interval signals.
     steps = []

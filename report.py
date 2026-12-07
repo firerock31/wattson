@@ -38,6 +38,7 @@ from config import (HOME_LAT, HOME_LON,
                     REPORT_PATH, TOKENS_PATH, LOCAL_TZ)
 from crypto import unseal
 from db import charge_price_info, connect
+from readings import drop_glitches, latest_reading
 from dashboard_auth import token_from_env
 
 GREEN = "#7ed321"
@@ -1892,11 +1893,13 @@ def generate() -> None:
         except Exception:
             tiretile = ""
 
-        latest = con.execute(
-            "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 1").fetchone()
-        snapshots = [dict(r) for r in con.execute(
+        # The newest believable reading, and the history without impossible
+        # ones (readings.py), so a bad reply never shows as 0% or a dip.
+        latest = latest_reading([dict(r) for r in con.execute(
+            "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 6")])
+        snapshots = drop_glitches([dict(r) for r in con.execute(
             "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, charger_state"
-            ", cloud_sync_ts FROM snapshots ORDER BY ts")]
+            ", cloud_sync_ts FROM snapshots ORDER BY ts")])
         trips = [dict(r) for r in con.execute(
             "SELECT * FROM trips ORDER BY start_ts DESC LIMIT 60")]
         errands = [dict(r) for r in con.execute(

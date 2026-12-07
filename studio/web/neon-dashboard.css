@@ -289,3 +289,6 @@
     & .segments button { padding-inline: 6px; }
   }
 }
+
+:root[data-theme="neon"] .detail-inner .price-status.error { color: #ff9e8f; }
+:root[data-theme="neon"] .field.price-entry input[aria-invalid=true] { border-color: #ff9e8f; }
