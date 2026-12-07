@@ -1595,16 +1595,17 @@ dialog[open]::backdrop {
 /* All activity: one row per calendar day; parked days stay slim. */
 .activity-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .activity-head .day-summary { margin:0; }
-.activity-row { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; padding:13px 0; border-top:1px solid var(--stroke); text-align:left; }
-.activity-row > span:first-child { display:grid; gap:4px; min-width:0; }
+.activity-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; width:100%; padding:13px 0; border-top:1px solid var(--stroke); text-align:left; }
+.activity-row > span:first-child { display:grid; gap:4px; flex:1 1 180px; min-width:0; }
 .activity-row strong { font-size:15px; }
 .activity-row small { color:var(--muted); font-size:12px; line-height:1.5; }
 .activity-row:hover strong { color:#526944; }
 .activity-row.parked { padding:7px 0; }
 .activity-row.parked strong { font-size:13px; font-weight:500; color:var(--muted); }
 .activity-row.parked > span:first-child { display:flex; align-items:baseline; gap:10px; }
-.activity-charge { flex:none; display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:99px; background:#e6efdf; color:#3f5a35; font-size:11px; }
-.activity-charge i { font-size:12px; }
+.activity-charge { flex:0 1 auto; max-width:100%; min-width:0; display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:99px; background:#e6efdf; color:#3f5a35; font-size:11px; }
+.activity-charge i { flex:none; font-size:12px; }
+.activity-charge span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /* Day view: step through calendar days. */
 .day-nav { display:flex; justify-content:flex-end; margin-bottom:6px; }
