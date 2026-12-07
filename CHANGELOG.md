@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.15.0] - 2026-12-07
+## [0.15.0] - 2026-12-06
 ### Added
 - Studio shows savings vs gas. Charging history has a "Saving vs gas" tile
   beside Sessions, Energy and Total cost, so the four sit two by two, and it
