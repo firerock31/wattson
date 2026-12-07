@@ -25,6 +25,9 @@ HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 CORNERS = ("fl", "fr", "rl", "rr")
 WINDOW_DAYS = 30
+# Readings this long before the chart window are read too, so the first
+# reading in it can be checked against its neighbour (readings.py).
+GLITCH_MARGIN_S = 30 * 60
 
 
 def empty_state():
@@ -90,6 +93,7 @@ def read_tracker(path, now):
     Wattson databases still load.
     """
     from config import LOCAL_TZ
+    from readings import drop_glitches, latest_reading
     from report import CHARGE_TARGET_PCT, HOME_KWH_RATE, _is_home, _live_charge
 
     state = empty_state()
@@ -107,14 +111,22 @@ def read_tracker(path, now):
             return [dict(r) for r in db.execute(f"SELECT {fields} FROM {table} {tail}", params)]
 
         snapshots = rows("snapshots", "ts soc range_mi odometer cloud_online charger_state gear drive_mode",
-                         "ORDER BY ts DESC LIMIT 1")
-        state["snapshot"] = next(iter(snapshots), {})
+                         "ORDER BY ts DESC LIMIT 6")
+        # The newest believable reading: a bad reply from Rivian's cloud
+        # (readings.py) must not show as 0% for a minute.
+        state["snapshot"] = latest_reading(snapshots) or {}
         if "snapshots" in tables:
-            # One real reading per fifteen-minute bucket, keeping its own timestamp.
-            state["series"] = [list(r) for r in db.execute("""
-                SELECT MAX(ts), soc FROM snapshots WHERE ts >= ? AND soc IS NOT NULL
-                GROUP BY CAST(ts / 900 AS INTEGER) ORDER BY MAX(ts)
-            """, (now - WINDOW_DAYS * 86400,))]
+            # One real reading per fifteen-minute bucket, keeping its own
+            # timestamp, after leaving out impossible readings.
+            start = now - WINDOW_DAYS * 86400
+            readings = drop_glitches([dict(r) for r in db.execute(
+                "SELECT ts, soc, range_mi FROM snapshots WHERE ts >= ? AND soc IS NOT NULL ORDER BY ts",
+                (start - GLITCH_MARGIN_S,))])
+            buckets = {}
+            for r in readings:
+                if r["ts"] >= start:
+                    buckets[int(r["ts"] // 900)] = [r["ts"], r["soc"]]
+            state["series"] = sorted(buckets.values())
         tires = rows("tire_readings", "ts fl fr rl rr", "ORDER BY ts DESC LIMIT 1")
         if tires:
             state["tire_ts"] = tires[0]["ts"]
@@ -136,13 +148,16 @@ def read_tracker(path, now):
         for charge in state["charges"]:
             home = (_is_home(charge["label"], charge.pop("lat"), charge.pop("lon"))
                     and "dc" not in (charge["charge_type"] or "").lower())
-            stored = charge.pop("user_cost_per_kwh")
-            charge["rate"] = HOME_KWH_RATE if home else prices.get(charge["start_ts"], stored)
+            # charge_prices is the record, as in Classic: the old per-charge
+            # column would bring back a price someone has cleared.
+            charge.pop("user_cost_per_kwh")
+            charge["rate"] = HOME_KWH_RATE if home else prices.get(charge["start_ts"])
             charge["home"] = home
         if state["snapshot"].get("charger_state") == "charging_active":
             session = rows("snapshots", "ts soc range_mi charger_state power_kw",
                            "WHERE ts > COALESCE((SELECT MAX(ts) FROM snapshots "
                            "WHERE charger_state IS NOT 'charging_active'), 0) ORDER BY ts")
+            session = drop_glitches(session) or session
             reading = session[-1]
             active = _live_charge(session, reading["ts"]) or {}
             state["active_charge"] = dict(target=CHARGE_TARGET_PCT, kw=reading["power_kw"] or active.get("kw"),

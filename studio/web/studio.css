@@ -1652,3 +1652,27 @@ dialog[open]::backdrop {
 .calendar-dot.charge { background:#ba511d; }
 .calendar-legend { justify-content:center; gap:16px; padding:8px 0 1px; color:#536159; font-size:11px; }
 .calendar-legend span { gap:5px; }
+
+/* Price editor in a charging session's detail panel. */
+.visually-hidden { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
+.price-panel { padding-bottom:18px; }
+#detail-body .price-form h3 { margin-top:18px; }
+.price-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.price-summary .mini-stat { flex:1; }
+.price-summary .mini-stat small { display:block; margin-top:4px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.price-summary .sub-button { flex:none; min-height:38px; }
+.price-form .price-mode { margin:12px 0 14px; }
+.price-field { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; }
+.price-entry { position:relative; margin:0; }
+.price-entry span { position:absolute; left:12px; top:50%; transform:translateY(-50%); font-size:16px; color:var(--muted); pointer-events:none; }
+.field.price-entry input { padding-left:25px; font-variant-numeric:tabular-nums; }
+.field.price-entry input[aria-invalid=true] { border-color:#c4472f; }
+#detail-body .price-hint { margin:7px 0 0; min-height:1.5em; }
+.price-suggest { display:block; margin-top:10px; text-align:left; }
+.price-actions { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px; margin-top:16px; }
+.price-actions .primary { margin:0; }
+.price-actions .sub-button { min-height:42px; padding:8px 16px; }
+.price-clear { display:block; margin-top:14px; }
+.detail-inner .price-status { margin:10px 0 0; min-height:1.5em; font-size:13px; color:var(--muted); }
+.detail-inner .price-status.error { color:#b3261e; }
+.unpriced-note .text-action { margin-left:4px; font-size:inherit; color:var(--ink); }

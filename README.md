@@ -11,6 +11,17 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.13.0: charging prices in Studio
+
+Studio now lets you add, change or clear what you paid for a charge, right
+in the session's details: enter the total or the price per kWh, mark it
+free, or reuse your last price at the same place. Charging history can list
+just the unpriced sessions so none are missed. Drive details show average
+speed and temperature, and efficiency is in mi/kWh throughout. Wattson also
+skips impossible battery readings from Rivian's cloud, such as a single 0%
+reading that used to show up as a phantom fast charge at home. See
+[CHANGELOG.md](CHANGELOG.md) for the details.
+
 ## New in 0.12.1: settings that follow your car
 
 Wattson now uses the model saved when you linked your Rivian everywhere, not
@@ -166,7 +177,9 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-settings that follow your car's model (0.12.1). Before that, **the R1T and
+**charging prices in Studio** (0.13.0), with an unpriced-sessions list,
+richer drive details and a guard against impossible battery readings.
+Before that, settings that follow your car's model (0.12.1), and **the R1T and
 R1S in Wattson Studio** (0.12.0), with a model picker, R1
 paint colors, and settings for your car's model and battery size. Before
 that, **Wattson Studio** (0.11.0) brought a new interactive home screen with
@@ -351,15 +364,18 @@ hero. (Optional; the layout holds without it.)
 
 The hero card shows lifetime savings against driving a gas SUV
 (`WATTSON_GAS_COMPARISON_MPG`, default 25 MPG). Each charging session is
-priced individually. EV cost is kWh times your home rate (or the DC
-price you entered). Gas cost is the session's miles divided by the
-comparison MPG, times that day's AAA gas price. Home sessions count automatically; DC fast
-charges are excluded until you record what you paid.
+priced individually. EV cost is kWh times your home rate (or the price
+you entered for a public session). Gas cost is the session's miles divided
+by the comparison MPG, times that day's AAA gas price. Home sessions count
+automatically; public sessions (DC fast, or Level 2 away from home) are
+excluded until you record what you paid.
 
-To record a DC price, click **? add cost** on the charging-log row. A small
-modal saves the $/kWh rate in place and the dashboard updates to show it.
-Editing a priced session reopens the modal with the current value. Entering
-`$0.00` marks a free session.
+In Studio, open the session from Charging history and enter the total or
+the price per kWh, or mark it free. "Show them" next to the unpriced count
+lists the sessions still missing a price. In Classic, click **? add cost**
+on the charging-log row; a small modal saves the $/kWh rate in place.
+Editing a priced session reopens the modal with the current value, and
+`$0.00` marks a free session. Both dashboards share the same prices.
 
 Use **Export CSV** in the charging log to download all stored charging sessions,
 not just the latest rows shown on the dashboard. Times are UTC; energy, distance,

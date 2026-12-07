@@ -234,3 +234,6 @@
     & .segments button { padding-inline: 6px; }
   }
 }
+
+:root[data-theme="cel"] .detail-inner .price-status.error { color: var(--accent); font-weight: 650; }
+:root[data-theme="cel"] .field.price-entry input[aria-invalid=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

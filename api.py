@@ -20,6 +20,7 @@ import math
 import time
 
 from config import DB_PATH, PUBLIC_ORIGIN, USABLE_KWH
+from readings import latest_reading
 from db import (apply_charge_price, charge_price_info,
                 reassign_charge_price)
 from dashboard_auth import (SESSION_COOKIE, DashboardAuth, client_ip, is_https,
@@ -518,12 +519,12 @@ def _car_state():
     wh_mi = None
     try:
         with closing(sqlite3.connect(str(DB_PATH), timeout=30)) as con:
-            row = con.execute(
+            # The newest believable reading (readings.py).
+            recent = [{"ts": r[0], "soc": r[1], "range_mi": r[2],
+                       "lat": r[3], "lon": r[4]} for r in con.execute(
                 "SELECT ts, soc, range_mi, lat, lon FROM snapshots"
-                " ORDER BY ts DESC LIMIT 1").fetchone()
-            if row:
-                car = {"ts": row[0], "soc": row[1], "range_mi": row[2],
-                       "lat": row[3], "lon": row[4]}
+                " ORDER BY ts DESC LIMIT 6")]
+            car = latest_reading(recent) or {}
             agg = con.execute(
                 "SELECT SUM(kwh_used), SUM(miles) FROM trips"
                 " WHERE miles >= 1 AND wh_per_mi BETWEEN 100 AND 900"

@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-06
+### Added
+- Add, change or clear what you paid for a charge right in Studio. A
+  session away from home opens with its price at the top of its details.
+  If it has no price yet, it asks "What did you pay?": enter the total or
+  the price per kWh (Studio remembers which you use), mark it free, or
+  reuse your last price at the same place with one tap. A priced session
+  shows its price with Edit price, Cancel and Clear price. Prices save
+  through the same API as Classic's "? add cost", so both dashboards show
+  the same price, and Studio rebuilds straight away. When a dashboard
+  password is set and the sign-in has expired, Studio asks you to sign in
+  again instead of losing the price you typed. The public demo only
+  pretends to save.
+- In Studio's Charging history, "N unpriced sessions excluded from cost"
+  has a "Show them" link that lists just those sessions. A session priced
+  from there drops off the list, and the list returns to all sessions once
+  none are left. When the month on show is fully priced but others aren't,
+  the note says how many are unpriced in other months and the link opens
+  All time.
+- A drive's details in Studio now show its average speed and the
+  temperature, the same figures as its row in the day list.
+
+### Changed
+- Studio shows driving efficiency in mi/kWh everywhere. A drive's details
+  used Wh/mi.
+- Drive details list Distance, Duration, Energy used, Efficiency, Average
+  speed and Temperature, in that order.
+- Studio's left rail is now Vehicle, Activity, Energy, Navigation, Tires.
+
+### Fixed
+- Impossible battery readings are left out. Rivian's cloud can answer a
+  poll with 0% and 0 mi between two normal readings, and Wattson turned the
+  jump back up into a large "DC fast" session at home, with a dip to 0% in
+  the battery chart. Now a reading like that, or a one-off spike up or
+  down, is skipped by trips, charging, drain, both dashboards and the API.
+  A 0% latest reading waits for the next poll; one that lasts 10 minutes is
+  believed, since a battery that really ran down keeps reading 0%. Readings
+  stay stored as Rivian sent them, and any phantom session disappears on
+  the next poll after upgrading.
+- Studio no longer brings back a price you cleared. It read an old stored
+  value when a session had no price; it now uses the same price record as
+  Classic.
+
 ## [0.12.1] - 2026-12-06
 ### Fixed
 - The model saved when linking now counts everywhere, not just in Studio.
