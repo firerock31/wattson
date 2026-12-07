@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ("Level 2" or "DC fast").
 - The gas car you're compared against follows your model: a 25 MPG SUV for
   the R2, a 20 MPG pickup for the R1T and a 20 MPG SUV for the R1S. Classic's
-  savings note and Studio name it. `WATTSON_GAS_COMPARISON_MPG` still sets
+  savings note names it. `WATTSON_GAS_COMPARISON_MPG` still sets
   your own MPG.
 
 ### Changed
