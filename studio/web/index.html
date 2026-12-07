@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#e3e5e1" />
     <title>Wattson Studio</title>
     <link rel="icon" href="rivian-compass.png" type="image/png" />
@@ -12,11 +12,17 @@
       // Set the saved theme before the stylesheet paints the dashboard.
       try {
         const savedStyle = localStorage.getItem("wattson-studio.render-style");
-        const colors = { cel: "#f2e6cb", neon: "#070d15" };
-        if (savedStyle === "cel" || savedStyle === "neon") {
-          page.dataset.theme = savedStyle;
-          document.querySelector('meta[name="theme-color"]').content = colors[savedStyle];
-        }
+        if (savedStyle === "cel" || savedStyle === "neon") page.dataset.theme = savedStyle;
+        // Light or dark: the saved choice, else the device's setting (Auto).
+        const appearance = localStorage.getItem("wattson-studio.appearance");
+        const dark = appearance === "dark" ||
+          (appearance !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        page.dataset.appearance = dark ? "dark" : "light";
+        const colors = dark
+          ? { studio: "#0d1211", cel: "#111c24", neon: "#070d15" }
+          : { studio: "#e3e5e1", cel: "#f2e6cb", neon: "#070d15" };
+        document.querySelector('meta[name="theme-color"]').content =
+          colors[page.dataset.theme || "studio"];
       } catch {}
       // Set the opening phase before the cards paint, and release it if startup stalls.
       if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
@@ -26,9 +32,10 @@
         }, 2600);
       }
     </script>
-    <link rel="stylesheet" href="studio.css?v=wattson-0.13.0" />
-    <link rel="stylesheet" href="neon-dashboard.css?v=wattson-0.13.0" />
-    <link rel="stylesheet" href="cel-dashboard.css?v=wattson-0.13.0" />
+    <link rel="stylesheet" href="studio.css?v=wattson-0.14.0" />
+    <link rel="stylesheet" href="neon-dashboard.css?v=wattson-0.14.0" />
+    <link rel="stylesheet" href="cel-dashboard.css?v=wattson-0.14.0" />
+    <link rel="stylesheet" href="dark-dashboard.css?v=wattson-0.14.0" />
   </head>
   <body>
     <a href="#main" class="skip">Skip to vehicle</a>
@@ -151,6 +158,24 @@
                       role="radiogroup"
                       aria-label="Vehicle render style"
                     ></div>
+                    <fieldset class="menu-switch" id="appearance">
+                      <legend>Appearance</legend>
+                      <div class="menu-switch-options">
+                        <label>
+                          <input type="radio" name="appearance" value="auto" checked />
+                          <span>Auto</span>
+                        </label>
+                        <label>
+                          <input type="radio" name="appearance" value="light" />
+                          <span>Light</span>
+                        </label>
+                        <label>
+                          <input type="radio" name="appearance" value="dark" />
+                          <span>Dark</span>
+                        </label>
+                      </div>
+                      <p class="switch-note" id="appearance-note" hidden>Neon Wireframe is always dark.</p>
+                    </fieldset>
                   </div>
                 </div>
                 <span class="tool-div"></span>
@@ -171,9 +196,9 @@
                       role="radiogroup"
                       aria-label="Paint colour"
                     ></div>
-                    <fieldset class="paint-transition">
+                    <fieldset class="menu-switch">
                       <legend>Paint transition</legend>
-                      <div class="paint-transition-options">
+                      <div class="menu-switch-options">
                         <label>
                           <input type="radio" name="paint-transition" value="swipe" checked />
                           <span>Swipe</span>
@@ -283,6 +308,6 @@
         <div id="detail-body"></div>
       </div>
     </dialog>
-    <script type="module" src="studio.js?v=wattson-0.13.0"></script>
+    <script type="module" src="studio.js?v=wattson-0.14.0"></script>
   </body>
 </html>
