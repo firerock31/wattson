@@ -1,0 +1,225 @@
+/* Dark appearance for the 3D Studio and Cel Shade styles (Neon is always
+   dark). The page's appearance is data-appearance on the root, set before the
+   first paint by index.html and by the Appearance switch in studio.js. */
+
+/* 3D Studio: a showroom at night, with a pool of light under the car so its
+   floor shadow still has something to fall on. */
+:root[data-appearance="dark"]:not([data-theme="cel"], [data-theme="neon"]) {
+  color-scheme: dark;
+  --ink: #e7ece5;
+  --muted: #97a49b;
+  --stroke: #28332f;
+  --surface: #151c1a;
+  --accent: #ff7445;
+  --night: #0d1211;
+  --night-control: #1d2724;
+  --night-active: #2a3632;
+  --night-frame: #2c3833;
+  color: var(--ink);
+  background: var(--night);
+
+  & :is(button, a, input, [tabindex]):focus-visible { outline-color: #ff8a5c; }
+  & .skip { background: var(--night); color: var(--accent); }
+  & .shell {
+    background-color: var(--night);
+    background-image:
+      linear-gradient(#0d1211d9, #0d1211d9),
+      url("contours.svg?v=sage");
+  }
+
+  & .rail {
+    background: #090d0c;
+    border-inline-end: 1px solid var(--stroke);
+  }
+  & .rail-btn { color: #8e9a92; }
+  & .rail-btn:is(:hover, .current) { background: var(--night-active); color: #f3f5ef; }
+
+  & .stage {
+    border-color: var(--night-frame);
+    background:
+      radial-gradient(ellipse 46% 20% at 50% 69%, #56625c 0, #3a4540 42%, transparent 100%),
+      radial-gradient(ellipse 80% 70% at 50% 46%, #26302c 0, #18201d 55%, #101614 100%);
+  }
+  & .stage:after { background: repeating-linear-gradient(90deg, #a9b8ac40 0 1px, transparent 1px 12px); }
+  & #poster { filter: invert(1) hue-rotate(180deg) brightness(0.92); }
+  & .vehicle-name { color: var(--muted); }
+  & :is(.vehicle-status, .view-tools) {
+    background: #141b19e0;
+    border-color: var(--night-frame);
+  }
+  & .vehicle-status:before { background: #8fb487; }
+  & .view-tools button:hover,
+  & .view-tools .style-options button[aria-checked="true"] { background: var(--night-active); }
+  & .pin::before { box-shadow: 0 0 0 1px #000a, 0 0 8px #0008; }
+  & .pin span { background: #e9eee6; color: #142019; }
+
+  & .instrument {
+    border: 1px solid var(--night-frame);
+    background: radial-gradient(ellipse at 30% 0%, #33463d 0%, #1f2c26 42%, #161f1c 80%);
+  }
+  & .spec-row { border-top-color: #ffffff1c; }
+
+  & .card {
+    background: var(--surface);
+    border-color: var(--night-frame);
+  }
+  & .text-action { border-bottom-color: #55625a; }
+  & :is(.segments, .energy-switch, .menu-switch-options, .day-picker select) { background: var(--night-control); }
+  & :is(.segments button[aria-pressed="true"], .energy-switch button[aria-pressed="true"],
+      .menu-switch input:checked + span) {
+    background: var(--night-active);
+    color: var(--ink);
+    box-shadow: 0 1px 4px #0006;
+  }
+  & .energy .segments button[aria-pressed="true"] { background: #cfe0cf; color: #142019; }
+  & .segments button { color: var(--muted); }
+  & .chart text { fill: var(--muted); }
+  & .chart .line { stroke: #6fd39c; }
+  & .chart-fill stop { stop-color: #6fd39c; }
+  & .chart-point { fill: #8fe2b3; }
+  & .chart .charge-window { fill: #ff8a50; }
+  & :is(.chart-caption, .chart-info, .battery-readout > span, .calendar-weekday, .calendar-legend) { color: var(--muted); }
+  & .energy .chart-caption { border-top-color: var(--stroke); }
+  & .battery-readout strong { color: #e8f3ea; }
+  & :is(.log-row:hover .log-name, .activity-row:hover strong, .day-preview:hover strong,
+      button.day-leg:hover strong) { color: #a9d39a; }
+  & .log-icon {
+    background: var(--night-control);
+    border-color: var(--night-frame);
+    color: #9fc6a4;
+  }
+  & :is(.log-icon.charge, .activity-charge) {
+    background: #33231a;
+    border-color: #5a3a27;
+    color: #ffb788;
+  }
+  & .route-map { background: #1a211e; }
+  & .route-map img { filter: brightness(0.72) saturate(0.85); }
+
+  & dialog {
+    background: #121816;
+    border-color: var(--night-frame);
+    box-shadow: -14px 0 60px #000a;
+  }
+  & dialog::backdrop { background: #0006; }
+  & .detail-inner p { color: var(--muted); }
+  & :is(.detail-back, .icon-button, .sub-button, .field input, .charge-filters select,
+      .charge-filters input, .day-step button[data-day-step], .calendar-month-nav button,
+      .wheel-cell, .place, .current-charge, .activity-calendar, .mini-stat) {
+    background: var(--night-control);
+    border-color: var(--night-frame);
+    color: var(--ink);
+  }
+  & :is(.detail-back:hover, .icon-button:hover, .day-step button[data-day-step]:hover:not(:disabled),
+      .calendar-month-nav button:hover:not(:disabled), .activity-calendar-grid button:hover:not(:disabled),
+      #activity-date:hover, #activity-date[aria-expanded="true"]) { background: var(--night-active); }
+  & .activity-calendar-grid button[aria-pressed="true"] { background: #2e3f35; box-shadow: inset 0 0 0 1px #4f6a57; }
+  & .calendar-dot.drive { background: #6fd39c; }
+  & .calendar-dot.charge { background: #ff8a50; }
+  & .wheel-cell[aria-pressed="true"] { background: #3a2418; border-color: var(--accent); }
+  & .place.selected { background: #22302a; border-color: #4f6a57; }
+  & :is(.model-menu, .paint-menu, .style-menu) {
+    background: #18201d;
+    border-color: var(--night-frame);
+    box-shadow: 0 10px 28px #0009;
+  }
+  & .view-tools :is(.model-options, .paint-colours) button[aria-checked="true"] { background: var(--night-active); }
+  & .detail-inner .price-status.error { color: #ff9e8f; }
+  & .field.price-entry input[aria-invalid=true] { border-color: #ff9e8f; }
+}
+
+/* Cel Shade: the same comic printed on dark stock. Cream line work, black
+   offset shadows, and a dusk-blue stage light enough for the car's black ink. */
+:root[data-theme="cel"][data-appearance="dark"] {
+  color-scheme: dark;
+  --ink: #f1e4c5;
+  --muted: #b5ac97;
+  --stroke: #3e4c53;
+  --surface: #1a2933;
+  --accent: #ff9b6a;
+  --cel-paper: #111c24;
+  --cel-blue: #2f5965;
+  --cel-deep: #9fd3d5;
+  --cel-amber: #f0a157;
+  --cel-shadow: #04080c;
+  --cel-control: #213440;
+  --cel-control-hover: #2b4352;
+
+  & :is(button, a, input, [tabindex]):focus-visible { outline-color: #ffb37f; }
+  & .shell {
+    background:
+      linear-gradient(154deg, #182733 0 22%, transparent 22%),
+      var(--cel-paper);
+  }
+  & .rail { background: #0a1219; }
+  & .rail-btn:is(:hover, .current) { color: var(--cel-paper); }
+
+  & :is(.stage, .instrument, .card) { box-shadow: 4px 4px 0 var(--cel-shadow); }
+  & .stage {
+    box-shadow: inset 0 0 0 1px var(--ink), 4px 4px 0 var(--cel-shadow);
+    background:
+      radial-gradient(circle at center, #0b1a2240 0 0.55px, transparent 0.85px) 0 0 / 6px 6px,
+      linear-gradient(152deg, #557c87 0 56%, #426976 56% 78%, #345a68 78%);
+  }
+  & .stage h1 { text-shadow: 2px 2px 0 var(--cel-shadow); }
+  & :is(.eyebrow, .vehicle-name) { color: var(--ink); }
+  & :is(.vehicle-status, .view-tools) { box-shadow: 2px 2px 0 var(--cel-shadow); }
+  & .view-tools > .tool-div { background: #5d6a6e; }
+  & .view-tools :is(select, button):hover { background: var(--cel-control-hover); }
+  & .pin::before { border-color: var(--ink); box-shadow: 0 0 0 2px var(--cel-shadow); }
+  & .pin span { background: var(--ink); color: var(--cel-paper); }
+
+  & .instrument {
+    color: #fff3d6;
+    background: linear-gradient(152deg, #234c59 0 55%, #1b3f4b 55% 76%, #163643 76%);
+  }
+  & :is(.charge-label, .spec-row, .spec-row b) { color: #fff3d6; }
+  & .range-number strong { text-shadow: 3px 3px 0 var(--cel-shadow); }
+  & .charge-track i { background: #0c1820; }
+  & :is(.send-button, .primary) {
+    color: var(--cel-paper);
+    border-color: var(--cel-shadow);
+    box-shadow: 2px 2px 0 var(--cel-shadow);
+  }
+
+  & .chart-gridline { stroke: var(--stroke); }
+  & .chart-fill stop { stop-color: #4f8a94; }
+  & .chart [data-cursor] line { stroke: #8fa3a6; }
+  & .route-map { background: #22404a; }
+  & .route-map img {
+    filter: grayscale(1) brightness(0.62) contrast(1.08);
+    mix-blend-mode: normal;
+  }
+  & .route-map svg polyline { stroke: #f3c674; }
+  & .route-map svg circle { fill: #f3c674; stroke: var(--cel-shadow); }
+  & .log-icon { background: var(--cel-blue); }
+  & :is(.activity-charge, .log-icon.charge) {
+    background: #3a2618;
+    border-color: #b36838;
+    color: #ffc79a;
+  }
+
+  & dialog { box-shadow: 5px 5px 0 var(--cel-shadow); }
+  & dialog::backdrop { background: #000000a0; }
+  & :is(.segments, .energy-switch, .menu-switch-options,
+      .mini-stat, .wheel-cell, .place, .current-charge, .activity-calendar) {
+    background: var(--cel-control);
+    border-color: #55646a;
+  }
+  & :is(.model-menu, .paint-menu, .style-menu) { box-shadow: 3px 3px 0 var(--cel-shadow); }
+  & :is(.detail-back, .icon-button, .sub-button, .field button, .field input,
+      .charge-filters select, .charge-filters input, .day-step button[data-day-step],
+      .calendar-month-nav button) {
+    background: var(--cel-control);
+    border-color: #6c7a7e;
+  }
+  & :is(.detail-back:hover, .icon-button:hover, .sub-button:hover, .field button:hover,
+      .day-step button[data-day-step]:hover:not(:disabled), .calendar-month-nav button:hover:not(:disabled),
+      .activity-calendar-grid button:hover:not(:disabled), #activity-date:hover, #activity-date[aria-expanded="true"]) {
+    background: var(--cel-control-hover);
+  }
+
+  @media (max-width: 760px) {
+    & .rail { border-top-color: #bd8e5a; }
+  }
+}

@@ -175,7 +175,7 @@
   & dialog::backdrop { background: #19283370; }
   & .detail-top { padding-bottom: 12px; border-bottom: 2px solid var(--ink); }
   & .detail-inner p { color: var(--muted); }
-  & :is(.segments, .energy-switch, .paint-transition-options,
+  & :is(.segments, .energy-switch, .menu-switch-options,
       .mini-stat, .wheel-cell, .place, .current-charge, .activity-calendar) {
     background: #f1e4c7;
     border: 1px solid #a99c80;
@@ -187,7 +187,7 @@
     border-radius: 4px;
     box-shadow: 3px 3px 0 var(--ink);
   }
-  & :is(.view-tools .model-options button[aria-checked="true"], .view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .paint-transition input:checked + span,
+  & :is(.view-tools .model-options button[aria-checked="true"], .view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .menu-switch input:checked + span,
       .energy-switch button[aria-pressed="true"], .activity-calendar-grid button[aria-pressed="true"],
       .wheel-cell[aria-pressed="true"], .place.selected) {
     background: var(--cel-blue);

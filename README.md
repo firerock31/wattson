@@ -11,6 +11,15 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.14.0: dark mode in Studio
+
+Studio now has a dark appearance for the 3D Studio and Cel Shade looks. Open
+the style menu in the viewer's toolbar and pick Auto, Light or Dark under
+Appearance. Auto follows your phone or computer. 3D Studio becomes a
+showroom at night, and Cel Shade turns into the same comic on dark paper.
+Neon Wireframe stays dark as always. See [CHANGELOG.md](CHANGELOG.md) for
+the details.
+
 ## New in 0.13.0: charging prices in Studio
 
 Studio now lets you add, change or clear what you paid for a charge, right
@@ -53,7 +62,8 @@ want more.
 
 - **Play with your car.** Pick your Rivian (R2, R1T or R1S), orbit it,
   switch camera angles, try its paint colors, and pick a look: 3D Studio,
-  hand-painted Cel Shade, or a glowing Neon Wireframe. Wattson remembers your choices.
+  hand-painted Cel Shade, or a glowing Neon Wireframe, in light or dark.
+  Wattson remembers your choices.
 - **Your day, on a map.** Every day gets its own map with the routes you
   drove, plus a calendar to jump to any day in the last month.
 - **Charging history** with filters by period and place, and the cost of
@@ -177,9 +187,10 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-**charging prices in Studio** (0.13.0), with an unpriced-sessions list,
-richer drive details and a guard against impossible battery readings.
-Before that, settings that follow your car's model (0.12.1), and **the R1T and
+**dark mode in Studio** (0.14.0), for the 3D Studio and Cel Shade looks.
+Before that, **charging prices in Studio** (0.13.0), with an
+unpriced-sessions list, richer drive details and a guard against impossible
+battery readings. Then settings that follow your car's model (0.12.1), and **the R1T and
 R1S in Wattson Studio** (0.12.0), with a model picker, R1
 paint colors, and settings for your car's model and battery size. Before
 that, **Wattson Studio** (0.11.0) brought a new interactive home screen with

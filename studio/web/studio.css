@@ -1319,37 +1319,38 @@ dialog[open]::backdrop {
     inset 0 0 0 1.5px #74eeff,
     0 0 5px #74eeff88;
 }
-.paint-transition {
+.menu-switch {
   min-width: 0;
   margin: 6px 0 0;
   padding: 4px 4px 2px;
   border: 0;
 }
-.paint-transition legend {
+.menu-switch legend {
   padding: 0 4px;
   color: var(--muted);
   font-size: 11px;
   font-weight: 560;
 }
-.paint-transition-options {
+.menu-switch-options {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border: 1px solid var(--stroke);
   border-radius: 7px;
   padding: 2px;
   background: #eef0ea;
 }
-.paint-transition label {
+.menu-switch label {
   position: relative;
   cursor: pointer;
 }
-.paint-transition input {
+.menu-switch input {
   position: absolute;
   width: 1px;
   height: 1px;
   opacity: 0;
 }
-.paint-transition span {
+.menu-switch span {
   display: block;
   border-radius: 5px;
   padding: 6px 4px;
@@ -1358,13 +1359,28 @@ dialog[open]::backdrop {
   font-size: 12px;
   line-height: 1.3;
 }
-.paint-transition input:checked + span {
+.menu-switch input:checked + span {
   background: #fff;
   color: var(--ink);
   box-shadow: 0 1px 4px #21312024;
   font-weight: 600;
 }
-.paint-transition input:focus-visible + span {
+.menu-switch input:disabled + span {
+  cursor: default;
+  opacity: 0.55;
+}
+.menu-switch input:disabled:checked + span {
+  opacity: 1;
+}
+.menu-switch .switch-note {
+  margin: 5px 4px 1px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.menu-switch .switch-note[hidden] {
+  display: none;
+}
+.menu-switch input:focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -1404,7 +1420,7 @@ dialog[open]::backdrop {
   .style-menu {
     bottom: calc(100% + 3px);
   }
-  .paint-transition {
+  .menu-switch {
     margin-top: 2px;
   }
 }

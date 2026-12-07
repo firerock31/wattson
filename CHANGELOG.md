@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-06
+### Added
+- Studio has a dark appearance. The style menu has a new Appearance switch
+  under the three looks: Auto follows your phone or computer's light or dark
+  setting (and changes with it), or pick Light or Dark. 3D Studio turns into
+  a showroom at night, with a pool of light on the floor under the car, and
+  Cel Shade becomes the same comic printed on dark paper, with cream line work
+  and a dusk-blue stage. Neon Wireframe was already dark, so the switch shows
+  Dark there and your own choice comes back when you change looks. The page
+  opens in the right appearance without flashing the light one first.
+
 ## [0.13.0] - 2026-12-06
 ### Added
 - Add, change or clear what you paid for a charge right in Studio. A

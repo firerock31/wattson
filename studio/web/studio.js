@@ -1875,10 +1875,44 @@ function chooseStyle(id) {
   applyDashboardTheme(id);
   saveViewerSetting(STYLE_KEY, id);
   showStyle();
+  showAppearance();
   styleMenuOpen(false);
   $("render-style").focus();
 }
 showStyle();
+// Light or dark for Studio and Cel (Neon is always dark). Auto follows the
+// device; index.html sets the first appearance before the page paints.
+const APPEARANCE_KEY = "wattson-studio.appearance";
+const darkDevice = matchMedia("(prefers-color-scheme: dark)");
+let appearance = ["light", "dark"].includes(readViewerSetting(APPEARANCE_KEY))
+  ? readViewerSetting(APPEARANCE_KEY)
+  : "auto";
+function applyAppearance() {
+  const dark = appearance === "dark" || (appearance === "auto" && darkDevice.matches);
+  document.documentElement.dataset.appearance = dark ? "dark" : "light";
+  applyDashboardTheme(renderStyle);
+}
+function showAppearance() {
+  const neon = renderStyle === "neon";
+  for (const input of document.querySelectorAll('input[name="appearance"]')) {
+    input.checked = neon ? input.value === "dark" : input.value === appearance;
+    input.disabled = neon;
+  }
+  $("appearance-note").hidden = !neon;
+}
+for (const input of document.querySelectorAll('input[name="appearance"]')) {
+  input.onchange = () => {
+    appearance = input.value;
+    if (appearance === "auto") removeViewerSetting(APPEARANCE_KEY);
+    else saveViewerSetting(APPEARANCE_KEY, appearance);
+    applyAppearance();
+  };
+}
+darkDevice.addEventListener("change", () => {
+  if (appearance === "auto") applyAppearance();
+});
+applyAppearance();
+showAppearance();
 $("render-style").onclick = () => styleMenuOpen(styleMenu.hidden);
 styleMenu.onkeydown = (e) => {
   if (e.key === "Escape") {
@@ -1886,7 +1920,7 @@ styleMenu.onkeydown = (e) => {
     $("render-style").focus();
     return;
   }
-  if (["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
+  if (styleOptions.contains(e.target) && ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
     e.preventDefault();
     const items = [...styleOptions.children];
     const i = items.indexOf(e.target);
