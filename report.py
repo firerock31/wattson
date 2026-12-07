@@ -48,10 +48,9 @@ RED = "#ff5a52"
 CHARGE_TARGET_PCT = 90.0  # daily charge limit (100 for trips)
 # HOME_KWH_RATE lives in config.py (set RIVIAN_HOME_KWH_RATE in .env).
 HOME_RADIUS_M = 250.0
-# Fuel-savings comparison: equivalent gas SUV mpg, and gas-price
-GAS_COMPARISON_MPG = float(os.environ.get(
-    'WATTSON_GAS_COMPARISON_MPG',
-    os.environ.get('RIVIAN_GAS_MPG', '25')))
+# Fuel-savings comparison: the gas car follows the model (config._gas_car),
+# and the gas price falls back to this when none is saved.
+from config import GAS_COMPARISON_KIND, GAS_COMPARISON_MPG
 GAS_PRICE_FALLBACK = float(os.environ.get(
     'WATTSON_GAS_PRICE',
     os.environ.get('RIVIAN_GAS_PRICE', '4.50')))
@@ -1943,7 +1942,7 @@ def generate() -> None:
     lifetime_mpk = ((agg["m"] / agg["k"])
                     if agg and agg["m"] and agg["k"] else None)
 
-    # Per-session fuel savings vs a gas SUV (home + priced public sessions).
+    # Per-session fuel savings vs a gas car (home + priced public sessions).
     # Uses each charge day's gas price and the car's lifetime efficiency
     # for the miles conversion, so rows and hero always agree.
     try:
@@ -2021,9 +2020,9 @@ def generate() -> None:
         )
         _savings_total = 0.0
     savings_table += (
-        '<p class="note">Comparison assumes %g MPG; $%.2f/gal is used '
+        '<p class="note">Comparison assumes a %g MPG gas %s; $%.2f/gal is used '
         'when a gas price is unavailable.</p>' %
-        (GAS_COMPARISON_MPG, GAS_PRICE_FALLBACK))
+        (GAS_COMPARISON_MPG, GAS_COMPARISON_KIND, GAS_PRICE_FALLBACK))
 
     # Battery trend: end-of-day SoC series
     eod_series = []

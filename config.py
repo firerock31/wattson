@@ -69,6 +69,24 @@ SAVED_MODEL = _saved_model()
 VEHICLE_MODEL = model_id(_MODEL_SETTING) or model_id(SAVED_MODEL)
 
 
+def _gas_car():
+    """The gas vehicle savings are measured against: (MPG, kind).
+
+    A gas car of the same kind: a 25 MPG SUV for the R2 (and an unknown
+    model), a 20 MPG pickup for the R1T (full-size gas pickups average about
+    20 combined) and a 20 MPG SUV for the R1S (three-row gas SUVs, about
+    18-22). WATTSON_GAS_COMPARISON_MPG (or the older RIVIAN_GAS_MPG)
+    overrides the MPG; the kind stays the model's.
+    """
+    mpg, kind = {"R1T": (20.0, "pickup"), "R1S": (20.0, "SUV")}.get(VEHICLE_MODEL, (25.0, "SUV"))
+    setting = (os.environ.get("WATTSON_GAS_COMPARISON_MPG", "").strip()
+               or os.environ.get("RIVIAN_GAS_MPG", "").strip())
+    return (float(setting) if setting else mpg), kind
+
+
+GAS_COMPARISON_MPG, GAS_COMPARISON_KIND = _gas_car()
+
+
 def model_warning(setting: str = None, saved: str = None) -> str | None:
     """A plain message when the model setting or the saved model can't be
     read, else None."""

@@ -11,6 +11,17 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.15.0: savings vs gas in Studio
+
+Studio's Charging history now shows how much you've saved compared with a
+gas car, for any period or place, and each session shows its own saving.
+The gas car follows your model: a 25 MPG SUV for the R2, a 20 MPG pickup
+for the R1T and a 20 MPG SUV for the R1S. Gas prices now come from the U.S.
+Energy Information Administration for the area nearest your home, since AAA
+started blocking scripts. Studio's activity list also covers your whole
+history instead of the last 30 days. See [CHANGELOG.md](CHANGELOG.md) for
+the details.
+
 ## New in 0.14.0: dark mode in Studio
 
 Studio now has a dark appearance for the 3D Studio and Cel Shade looks. Open
@@ -178,7 +189,8 @@ the fuel savings, phantom drain charts, and CSV export below.
 - **Tire pressure tile**, per-tire pressures in the hero grid, amber/red
   warnings relative to your door-jamb placard pressure
 - **Fuel savings vs gas**, per-session and lifetime savings against a gas
-  SUV, priced at each charge day's AAA gas price, with transparent assumptions
+  car like yours, priced at each charge's weekly EIA gas price for your area,
+  with transparent assumptions
 - **Drive history**, the record Rivian never kept, with a daily activity bar
   showing driving, charging, awake, deep sleep, and climate
 - **Optional dashboard login**, password-protect your dashboard when exposing
@@ -187,7 +199,8 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-**dark mode in Studio** (0.14.0), for the 3D Studio and Cel Shade looks.
+**savings vs gas in Studio** (0.15.0), with gas prices from the EIA and a
+gas car that matches your model.
 Before that, **charging prices in Studio** (0.13.0), with an
 unpriced-sessions list, richer drive details and a guard against impossible
 battery readings. Then settings that follow your car's model (0.12.1), and **the R1T and
@@ -347,10 +360,9 @@ instead of failing it, and the dashboard says so while it waits.
 | `RIVIAN_VEHICLE_NAME` | No | Your car's name in both dashboards (defaults to your Rivian account's vehicle name) |
 | `RIVIAN_VEHICLE_MODEL` | No | `R2`, `R1T` or `R1S`: your car's model, for its battery size, tire target, Classic's header and the 3D model Studio opens on (defaults to the model saved when linking, then the R2). Anyone can switch models in Studio's picker; that choice is visual only |
 | `RIVIAN_USABLE_KWH` | No | Usable battery size in kWh, used to turn battery % into kWh for trips, charging and drain. Unset: 87.9 for an R2; for an R1T or R1S, an estimate from the pack capacity your car last reported (scaled by about 0.96, as on the R2). Set it if you know your pack's usable size |
-| `WATTSON_GAS_COMPARISON_MPG` | No | MPG of the gas SUV you compare against (default `25`) |
-| `WATTSON_GAS_PRICE` | No | Pin a $/gal gas price (skips the AAA scrape; demo sets this) |
-| `WATTSON_GAS_PRICE_URL` | No | AAA gas-price page (default `https://gasprices.aaa.com?state=CA`) |
-| `WATTSON_GAS_PRICE_METRO` | No | Metro label on the AAA page (default `Los Angeles-Long Beach`) |
+| `WATTSON_GAS_COMPARISON_MPG` | No | MPG of the gas car you compare against (default by model: `25` for an R2, `20` for an R1T or R1S) |
+| `WATTSON_GAS_AREA` | No | EIA area for gas prices, by code, for example `SCA` (California), `Y05LA` (Los Angeles) or `NUS` (U.S.). Default: the EIA area nearest home (see [Fuel savings vs gas](#fuel-savings-vs-gas)) |
+| `WATTSON_GAS_PRICE` | No | Pin a $/gal gas price for every day, with no network (the demo sets this) |
 | `WATTSON_DASHBOARD_TOKEN` | No | Dashboard password; unset leaves the dashboard open (see [Exposing the dashboard](#exposing-the-dashboard)) |
 
 Drop a `hero.webp` image of your car in `assets/` to customize the dashboard
@@ -367,19 +379,31 @@ hero. (Optional; the layout holds without it.)
   its data export (`studio/export.py`); see [studio/README.md](studio/README.md)
 - `auth.py`, one-time Rivian account linking
 - `geocode.py`, `weather.py`, location names and ambient temperatures
-- `gasprice.py`, AAA gas-price scraping with daily caching
+- `gasprice.py`, weekly EIA gas prices for the area nearest home, fetched at most once a day
 - `api.py`, records what you paid per kWh at DC fast chargers
 - `dashboard_auth.py`, the optional dashboard login
 
 ## Fuel savings vs gas
 
-The hero card shows lifetime savings against driving a gas SUV
-(`WATTSON_GAS_COMPARISON_MPG`, default 25 MPG). Each charging session is
-priced individually. EV cost is kWh times your home rate (or the price
-you entered for a public session). Gas cost is the session's miles divided
-by the comparison MPG, times that day's AAA gas price. Home sessions count
-automatically; public sessions (DC fast, or Level 2 away from home) are
-excluded until you record what you paid.
+Classic's hero card and Studio's Charging history show savings against
+driving a gas car like yours: a 25 MPG SUV for an R2, a 20 MPG pickup for
+an R1T and a 20 MPG SUV for an R1S (`WATTSON_GAS_COMPARISON_MPG` sets your
+own). Each charging session is priced individually. EV cost is kWh times
+your home rate (or the price you entered for a public session). Gas cost is
+the session's miles divided by the comparison MPG, times that week's gas
+price. Home sessions count automatically; public sessions (DC fast, or
+Level 2 away from home) are excluded until you record what you paid.
+
+Gas prices are the U.S. Energy Information Administration's weekly Regular
+retail prices: free, no key, and years of history. Wattson picks the EIA
+area nearest home: one of its ten cities within 50 miles (Los Angeles, San
+Francisco, Seattle, Denver, Houston, Chicago, Cleveland, Miami, New York
+City, Boston), else your state if EIA covers it (CA, CO, FL, MA, MN, NY,
+OH, TX, WA), else your region, else the U.S. average. Finding your state
+sends home's location, rounded to about 1 km, to OpenStreetMap's Nominatim
+once. Run `python gasprice.py` to see the area and latest price, set
+`WATTSON_GAS_AREA` to choose another, or `WATTSON_GAS_PRICE` to use one
+price for every day.
 
 In Studio, open the session from Charging history and enter the total or
 the price per kWh, or mark it free. "Show them" next to the unpriced count

@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-07
+### Added
+- Studio shows savings vs gas. Charging history has a "Saving vs gas" tile
+  beside Sessions, Energy and Total cost, so the four sit two by two, and it
+  follows the period and place you pick. Each session's details show its own
+  saving, for example "A 25 MPG gas SUV would have paid $16.98 for about 87
+  miles at $4.89/gal", or "Cost more than gas" when gas would have been
+  cheaper. Studio works it out the same way as Classic, so the totals agree.
+  A price you enter in Studio counts at once. Unpriced sessions are left out
+  of both cost and savings.
+- The gas car you're compared against follows your model: a 25 MPG SUV for
+  the R2, a 20 MPG pickup for the R1T and a 20 MPG SUV for the R1S. Classic's
+  savings note and Studio name it. `WATTSON_GAS_COMPARISON_MPG` still sets
+  your own MPG.
+
+### Changed
+- Gas prices come from the U.S. Energy Information Administration's weekly
+  Regular retail prices instead of AAA. AAA's site now shows a bot check to
+  scripts, so Wattson was falling back to $4.50 a gallon. EIA's figures are
+  free government data with no key, and they go back years, so a charge
+  from before Wattson started saving prices gets its own week's price
+  instead of today's. Wattson uses the EIA area nearest home: one of ten
+  cities (Los Angeles, San Francisco, Seattle, Denver, Houston, Chicago,
+  Cleveland, Miami, New York City or Boston) within 50 miles, else your
+  state if EIA covers it (CA, CO, FL, MA, MN, NY, OH, TX or WA), else your
+  region, else the U.S. average. Finding your state sends home's location,
+  rounded to about 1 km, to OpenStreetMap's Nominatim once, as street names
+  already do. `WATTSON_GAS_AREA` picks an area yourself, and
+  `WATTSON_GAS_PRICE` still pins one price with no network at all. Days
+  already saved from AAA keep their price, and days saved at the fallback
+  get their EIA week. `WATTSON_GAS_PRICE_URL` and `WATTSON_GAS_PRICE_METRO`
+  are no longer used.
+- Studio's activity list shows your whole history. "All" used to stop at
+  30 days, and older charges were left out of it, so the totals there
+  (distance, drives, charging, parked days) only covered the last month.
+  The month calendar now goes back to your first drive. Route maps are
+  still kept for the last 30 days; an older drive says so.
+- `.env.example` no longer sets `WATTSON_GAS_COMPARISON_MPG=25`. If you
+  copied that line into your `.env`, remove it to use your model's gas car.
+- The charging filters' dropdowns in Studio draw their own arrow, with room
+  from the edge.
+- `gas_price_history.json` and the new `gas_eia.json` (which holds home,
+  rounded) are git-ignored.
+
 ## [0.14.0] - 2026-12-06
 ### Added
 - Studio has a dark appearance. The style menu has a new Appearance switch

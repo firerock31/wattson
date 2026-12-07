@@ -24,6 +24,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
 CORNERS = ("fl", "fr", "rl", "rr")
+# Drives, daily totals and charging span the whole history; the battery
+# chart and route maps (most of telemetry.json's size, and the day map
+# images) keep to the last WINDOW_DAYS.
 WINDOW_DAYS = 30
 # Readings this long before the chart window are read too, so the first
 # reading in it can be checked against its neighbour (readings.py).
@@ -36,11 +39,13 @@ def empty_state():
                 efficiency=None, maps={}, errands=[])
 
 
-def map_days(trips, tz):
+def map_days(trips, tz, since=None):
     """Project each day's routes onto the same canvas as its day map.
 
     Uses the Mercator extent and pixel padding of report._trip_map_parts,
     so the routes Studio draws line up with the map image underneath.
+    Drives that start before `since` keep their day but lose their path:
+    route maps (and day map images) cover only the recent window.
     Returns ({day: [width, height]}, {day: [trips with a path]}).
     """
     groups = defaultdict(list)
@@ -49,6 +54,8 @@ def map_days(trips, tz):
         day = datetime.fromtimestamp(trip["start_ts"], tz).date().isoformat()
         trip["day"] = day
         raw = trip.pop("path", None)
+        if since is not None and trip["start_ts"] < since:
+            continue
         try:
             points = json.loads(raw) if raw else []
         except (ValueError, TypeError):
@@ -86,6 +93,18 @@ def map_days(trips, tz):
     return maps, raw_days
 
 
+def gas_prices(fallback):
+    """A day's gas price from what Wattson has saved, never the network:
+    gasprice.saved_price (the day's entry, else its EIA week, else the
+    latest saved price), as Classic prices the same day."""
+    try:
+        import gasprice
+        hist, weeks = gasprice._load_history(), gasprice._load_eia().get("weeks")
+        return lambda day: round(gasprice.saved_price(day, fallback, hist, weeks), 3)
+    except Exception:
+        return lambda day: fallback
+
+
 def read_tracker(path, now):
     """Read Studio's data in one consistent, read-only transaction.
 
@@ -94,7 +113,8 @@ def read_tracker(path, now):
     """
     from config import LOCAL_TZ
     from readings import drop_glitches, latest_reading
-    from report import CHARGE_TARGET_PCT, HOME_KWH_RATE, _is_home, _live_charge
+    from report import (CHARGE_TARGET_PCT, GAS_COMPARISON_KIND, GAS_COMPARISON_MPG, GAS_PRICE_FALLBACK,
+                        HOME_KWH_RATE, _is_home, _live_charge, _session_miles)
 
     state = empty_state()
     day_paths = {}
@@ -134,17 +154,25 @@ def read_tracker(path, now):
         state["flags"] = {r["tire"]: r["low"] for r in rows("tire_alert_state", "tire low", "")}
         first_day = datetime.fromtimestamp(now - WINDOW_DAYS * 86400, LOCAL_TZ).replace(
             hour=0, minute=0, second=0, microsecond=0)
+        # Every drive and daily total, so "All" in the activity list means all
+        # time; only the last WINDOW_DAYS (from midnight) carry route maps.
         state["trips"] = rows("trips", "start_ts end_ts start_label end_label miles kwh_used wh_per_mi "
-                              "bracketed avg_mph temp_f path",
-                              "WHERE start_ts >= ? ORDER BY start_ts DESC", (first_day.timestamp(),))
-        state["maps"], day_paths = map_days(state["trips"], LOCAL_TZ)
-        state["errands"] = rows("errands", "day drives miles kwh_used", "WHERE day >= ? ORDER BY day DESC",
-                                (first_day.date().isoformat(),))
+                              "bracketed avg_mph temp_f path", "ORDER BY start_ts DESC")
+        state["maps"], day_paths = map_days(state["trips"], LOCAL_TZ, first_day.timestamp())
+        state["errands"] = rows("errands", "day drives miles kwh_used", "ORDER BY day DESC")
         # The charging ledger spans the full history, including sessions before the trip window.
         prices = {r["start_ts"]: r["user_cost_per_kwh"]
                   for r in rows("charge_prices", "start_ts user_cost_per_kwh", "")}
-        state["charges"] = rows("charges", "start_ts end_ts label lat lon kwh_added charge_type soc_start "
-                                "soc_end user_cost_per_kwh", "ORDER BY start_ts DESC")
+        state["charges"] = rows("charges", "start_ts end_ts label lat lon kwh_added miles_added charge_type "
+                                "soc_start soc_end user_cost_per_kwh", "ORDER BY start_ts DESC")
+        # Classic's lifetime efficiency turns a charge into miles; 3.0 mi/kWh
+        # until there are trips.
+        efficiency = (db.execute("SELECT SUM(miles) / NULLIF(SUM(kwh_used), 0) FROM trips").fetchone()[0]
+                      if "trips" in tables else None) or 3.0
+        # The gas car follows the model: a 25 MPG SUV for the R2, a 20 MPG
+        # pickup for the R1T, a 20 MPG SUV for the R1S (config._gas_car).
+        state["gas_mpg"], state["gas_vehicle"] = GAS_COMPARISON_MPG, GAS_COMPARISON_KIND
+        gas_price = gas_prices(GAS_PRICE_FALLBACK)
         for charge in state["charges"]:
             home = (_is_home(charge["label"], charge.pop("lat"), charge.pop("lon"))
                     and "dc" not in (charge["charge_type"] or "").lower())
@@ -153,6 +181,13 @@ def read_tracker(path, now):
             charge.pop("user_cost_per_kwh")
             charge["rate"] = HOME_KWH_RATE if home else prices.get(charge["start_ts"])
             charge["home"] = home
+            # Savings vs gas, worked out as Classic does: the miles this
+            # charge bought, at that day's gas price. The page subtracts the
+            # session's cost, so a price entered there counts at once.
+            day = datetime.fromtimestamp(charge["start_ts"], LOCAL_TZ).date().isoformat()
+            charge["gas_price"] = gas_price(day)
+            charge["gas_miles"] = round(_session_miles(charge, efficiency), 1) if (charge["kwh_added"] or 0) > 0 else None
+            charge.pop("miles_added")
         if state["snapshot"].get("charger_state") == "charging_active":
             session = rows("snapshots", "ts soc range_mi charger_state power_kw",
                            "WHERE ts > COALESCE((SELECT MAX(ts) FROM snapshots "

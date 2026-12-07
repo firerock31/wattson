@@ -18,9 +18,9 @@ Wattson Classic, the original one-page dashboard, stays available at
 
 - **Energy & range:** battery level, driving efficiency, the last 24 hours of
   charge, the last charge, and the last measured parked drain. **Charging
-  history** lists every session with filters by period and place, and the
-  total cost.
-- **Daily activity:** the last 7 or 30 days as a list. Select a day to see its
+  history** lists every session with filters by period and place, the
+  total cost, and the saving vs gas (each session shows its own).
+- **Daily activity:** the last 7 or 30 days, or all of it, as a list. Select a day to see its
   drives on a map, its charges, and its totals. The date button opens a month
   calendar with dots for days you drove (green) and charged (orange).
 - **Tire pressure:** each wheel's reading and alert state.
@@ -45,10 +45,11 @@ Classic and then calls `studio/export.py`, which:
 
 1. copies `studio/web/` into the dashboard folder (`www/`), so `index.html`
    is Studio,
-2. writes `telemetry.json` with the latest readings, the last 30 days of
-   drives and their routes, and the charging history,
-3. writes a map for each day that has drives (`www/maps/`, the same maps
-   Classic uses).
+2. writes `telemetry.json` with the latest readings, every drive (with
+   routes for the last 30 days), and the charging history with each
+   session's gas comparison,
+3. writes a map for each day of the last 30 that has drives (`www/maps/`,
+   the same maps Classic uses).
 
 The database is opened read-only. `telemetry.json` contains your trip and
 charging history, so it is served behind the same login as everything else

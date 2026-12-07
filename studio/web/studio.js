@@ -241,7 +241,6 @@ function activityDays() {
     return groups.get(key);
   }
   for (const event of [...events].sort((a,b) => a.start_ts - b.start_ts)) {
-    if (event.start_ts < chartNow() - 30 * 86400 && event.kind === "charge") continue;
     const day = get(event.day || dayKey(event.start_ts));
     day.items.push(event);
     if (event.kind === "drive") day.drives.push(event);
@@ -743,6 +742,23 @@ let energyView = "overview", exampleActive = false, eventOrigin = null;
 const chargeFilter = { period: null, place: "", from: "", to: "", limit: 10, unpriced: false };
 const dollars = value => finite(value) ? "$" + fmt(value, 2) : "Unpriced";
 const cost = d => finite(d.rate) && finite(d.kwh_added) ? Math.round((d.rate * d.kwh_added + Number.EPSILON) * 100) / 100 : null;
+// Savings vs gas, as in Classic: what a gas car would have paid for the miles a
+// charge bought (gas_miles, at that day's gas_price), less the session's cost.
+const gasCost = d => finite(d.gas_miles) && finite(d.gas_price) && state?.gas_mpg > 0
+  ? Math.round(d.gas_miles / state.gas_mpg * d.gas_price * 100) / 100 : null;
+const saved = d => finite(cost(d)) && finite(gasCost(d)) ? Math.round((gasCost(d) - cost(d)) * 100) / 100 : null;
+const gasCar = () => fmt(state.gas_mpg) + " MPG gas " + (state.gas_vehicle || "SUV");
+function savingsStat(save, note = "") {
+  return '<div class="mini-stat savings-stat"><span>' + (save < 0 ? "Cost more than gas" : "Saving vs gas") +
+    '</span><b>' + esc(dollars(Math.abs(save))) + '</b>' + (note ? '<small>' + esc(note) + '</small>' : "") + '</div>';
+}
+function sessionSavings(d) {
+  const save = saved(d);
+  if (!finite(save) || priceDraft?.ts === d.start_ts) return "";
+  return '<div class="detail-block savings-detail">' + savingsStat(save,
+    "A " + gasCar() + " would have paid " + dollars(gasCost(d)) + " for about " + fmt(d.gas_miles) +
+    " miles at $" + fmt(d.gas_price, 2) + "/gal.") + '</div>';
+}
 const chargePlace = d => d.home ? "Home" : d.label || "Unknown location";
 const overnight = d => dayKey(d.start_ts) !== dayKey(d.end_ts);
 
@@ -816,7 +832,7 @@ function priceSection(d) {
   const busy = priceStatus?.ts === d.start_ts && priceStatus.busy ? " disabled" : "";
   return '<form class="price-panel price-form" id="price-form" novalidate><h3>' +
     (priced ? "Edit price" : "What did you pay?") + '</h3>' +
-    (priced ? "" : '<p class="charge-note">Add the price to count this session in your charging costs.</p>') +
+    (priced ? "" : '<p class="charge-note">Add the price to count this session in your charging costs and savings.</p>') +
     (canTotal(d) ? '<div class="energy-switch price-mode" role="group" aria-label="Enter the price as">' +
       [["total", "Total paid"], ["rate", "Per kWh"]].map(([id, text]) =>
         '<button type="button" data-price-mode="' + id + '" aria-pressed="' + (mode === id) + '"' + busy + '>' + text + '</button>').join("") +
@@ -997,7 +1013,8 @@ function chargeLedger() {
   const totalCost = priced.reduce((n,v)=>n+Math.round(v*100),0)/100;
   const energy = matches.every(d=>finite(d.kwh_added)) ? matches.reduce((n,d)=>n+d.kwh_added,0) : null;
   const summary = '<div class="charge-totals">' + stat("Sessions",fmt(matches.length)) + stat("Energy",withUnit(fmt(energy,1), " kWh")) +
-    stat(missing ? "Known cost" : "Total cost", priced.length || !matches.length ? dollars(totalCost) : "—") + '</div>' +
+    stat(missing ? "Known cost" : "Total cost", priced.length || !matches.length ? dollars(totalCost) : "—") +
+    ledgerSavings(matches) + '</div>' +
     unpricedNote(missing, f.unpriced && missing, missing ? 0 : elsewhere);
   // Once every listed session has a price, go back to showing them all.
   if (!missing) chargeFilter.unpriced = false;
@@ -1014,6 +1031,11 @@ function chargeLedger() {
     (listed.length ? '<div class="charge-more"><small>' + visible.length + ' of ' + listed.length + ' shown</small>' +
     (visible.length < listed.length ? '<button class="sub-button" data-more>Show next ' + Math.min(10,listed.length-visible.length) + '</button>' : "") + '</div>' : "");
 }
+function ledgerSavings(matches) {
+  const counted = matches.filter(d => finite(saved(d)));
+  if (!counted.length) return "";
+  return savingsStat(counted.reduce((n, d) => n + Math.round(saved(d) * 100), 0) / 100);
+}
 function unpricedNote(missing, showing, elsewhere = 0) {
   if (!missing && elsewhere) {
     const sessions = elsewhere + " unpriced " + (elsewhere === 1 ? "session" : "sessions");
@@ -1025,7 +1047,7 @@ function unpricedNote(missing, showing, elsewhere = 0) {
   const sessions = missing + " unpriced " + (missing === 1 ? "session" : "sessions");
   return '<p class="charge-note unpriced-note">' + (showing
     ? "Showing " + (missing === 1 ? "the " : "all ") + sessions + '. <button type="button" class="text-action" data-unpriced="off">Show all sessions</button>'
-    : sessions + ' excluded from cost. <button type="button" class="text-action" data-unpriced="on" aria-label="Show the ' + sessions + '">Show ' + (missing === 1 ? "it" : "them") + '</button>') + '</p>';
+    : sessions + ' excluded from cost and savings. <button type="button" class="text-action" data-unpriced="on" aria-label="Show the ' + sessions + '">Show ' + (missing === 1 ? "it" : "them") + '</button>') + '</p>';
 }
 
 function currentCharge(s) {
@@ -1168,6 +1190,7 @@ function renderDetails(quiet = false) {
       (overnight(d) ? when(d.end_ts) + " · Overnight" : clock(d.end_ts)) +
       // Away from home the price leads, editable; home uses the home rate.
       '</p>' + (d.kind === "charge" && !d.home ? priceSection(d) : "") +
+      (d.kind === "charge" ? sessionSavings(d) : "") +
       '<div class="two-stats detail-block">' +
       (d.kind === "drive"
         ? stat("Distance", withUnit(fmt(d.miles, 1), " mi")) +
@@ -1188,7 +1211,9 @@ function renderDetails(quiet = false) {
       const day = days.get(d.day || dayKey(d.start_ts));
       body.innerHTML += '<h3>Route</h3><p>' + esc(d.start_label || "Unknown departure") +
         ' → ' + esc(d.end_label || "Unknown arrival") + '</p>' +
-        (day && d.trace?.length > 1 ? routeMap(day,d) : "<p>No driving points recorded.</p>");
+        (day && d.trace?.length > 1 ? routeMap(day,d)
+          : day && !state.maps?.[day.key] && d.start_ts < chartNow() - 30 * 86400
+            ? "<p>Route maps are kept for the last 30 days.</p>" : "<p>No driving points recorded.</p>");
     }
   }
   applyIcons(body);
