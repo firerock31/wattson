@@ -24,6 +24,9 @@ NEEDS_REAUTH
 poller_state.json
 drive_watch.json
 proximity_test.json
+# Gas prices and the EIA area (it holds home, rounded)
+gas_price_history.json
+gas_eia.json
 tile_cache_esri/
 
 # OS

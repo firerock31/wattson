@@ -51,7 +51,7 @@ class SavingsCoverageTests(unittest.TestCase):
         page = self.render()
         self.assertIn("1 home session<br>1 public session", page)
         self.assertIn("1 unpriced public session excluded", page)
-        self.assertIn("25.5 MPG; $4.50/gal", page)
+        self.assertIn("a 25.5 MPG gas SUV; $4.50/gal", page)
 
     def test_all_unpriced_sessions_explain_how_to_include_them(self):
         self.charge(1700000000, "DC", None)

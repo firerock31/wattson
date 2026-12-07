@@ -1559,6 +1559,12 @@ dialog[open]::backdrop {
 .charge-filters, .charge-totals { display:grid; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr)); margin:14px 0; }
 .charge-filters label { display:grid; gap:5px; font-size:12px; color:var(--muted); }
 .charge-filters select,.charge-filters input { width:100%; min-width:0; padding:9px 7px; border:1px solid var(--stroke); border-radius:8px; background:#fafbf6; color:var(--ink); font:inherit; }
+/* The browser's own arrow sits tight to the edge and ignores padding, so the
+   filters draw their own chevron on the label, in each theme's ink. */
+.charge-filters label:has(select) { position:relative; }
+.charge-filters select { appearance:none; -webkit-appearance:none; padding-right:34px; text-overflow:ellipsis; }
+.charge-filters label:has(select)::after { content:""; position:absolute; right:15px; bottom:16px; width:6px; height:6px;
+  border-right:1.5px solid var(--ink); border-bottom:1.5px solid var(--ink); transform:rotate(45deg); pointer-events:none; }
 .charge-totals { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
 .charge-totals .mini-stat { padding:10px 8px; }
 .charge-totals .mini-stat b { font-size:clamp(16px,3vw,21px); }
@@ -1677,6 +1683,8 @@ dialog[open]::backdrop {
 .price-summary .mini-stat { flex:1; }
 .price-summary .mini-stat small { display:block; margin-top:4px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
 .price-summary .sub-button { flex:none; min-height:38px; }
+/* With Saving vs gas the four totals sit two by two. */
+.charge-totals:has(.mini-stat:nth-child(4)) { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .price-form .price-mode { margin:12px 0 14px; }
 .price-field { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; }
 .price-entry { position:relative; margin:0; }

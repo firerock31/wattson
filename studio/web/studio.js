@@ -241,7 +241,6 @@ function activityDays() {
     return groups.get(key);
   }
   for (const event of [...events].sort((a,b) => a.start_ts - b.start_ts)) {
-    if (event.start_ts < chartNow() - 30 * 86400 && event.kind === "charge") continue;
     const day = get(event.day || dayKey(event.start_ts));
     day.items.push(event);
     if (event.kind === "drive") day.drives.push(event);
@@ -743,6 +742,37 @@ let energyView = "overview", exampleActive = false, eventOrigin = null;
 const chargeFilter = { period: null, place: "", from: "", to: "", limit: 10, unpriced: false };
 const dollars = value => finite(value) ? "$" + fmt(value, 2) : "Unpriced";
 const cost = d => finite(d.rate) && finite(d.kwh_added) ? Math.round((d.rate * d.kwh_added + Number.EPSILON) * 100) / 100 : null;
+// Savings vs gas, as in Classic: what a gas car would have paid for the miles a
+// charge bought (gas_miles, at that day's gas_price), less the session's cost.
+const gasCost = d => finite(d.gas_miles) && finite(d.gas_price) && state?.gas_mpg > 0
+  ? Math.round(d.gas_miles / state.gas_mpg * d.gas_price * 100) / 100 : null;
+const saved = d => finite(cost(d)) && finite(gasCost(d)) ? Math.round((gasCost(d) - cost(d)) * 100) / 100 : null;
+// "Saving vs gas" as a tile; with no price yet it reads "—".
+function savingsStat(save) {
+  return finite(save)
+    ? stat(save < 0 ? "Cost more than gas" : "Saving vs gas", dollars(Math.abs(save)))
+    : stat("Saving vs gas", "—");
+}
+// "AC" and "DC fast" in plain words.
+const chargeKind = d => /dc/i.test(d.charge_type || "") ? "DC fast" : /ac/i.test(d.charge_type || "") ? "Level 2" : d.charge_type || "";
+const duration = seconds => {
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h" + (minutes % 60 ? " " + minutes % 60 + " min" : "");
+};
+// A session's tiles, one question per row: cost, what you got, the battery,
+// speed. Away from home the editable price leads instead of Cost and Price.
+function chargeStats(d) {
+  const hours = (d.end_ts - d.start_ts) / 3600;
+  const battery = finite(d.soc_start) && finite(d.soc_end) ? fmt(d.soc_start) + "% → " + fmt(d.soc_end) + "%" : "—";
+  const power = hours > 0 && finite(d.kwh_added) ? withUnit(fmt(d.kwh_added / hours, 1), " kW") : "—";
+  const range = stat("Range added", withUnit(fmt(d.gas_miles), " mi"));
+  const energy = stat("Energy added", withUnit(fmt(d.kwh_added, 1), " kWh"));
+  const speed = stat("Duration", duration(d.end_ts - d.start_ts)) + stat("Average power", power);
+  return d.home
+    ? stat("Cost", dollars(cost(d))) + savingsStat(saved(d)) + range + energy +
+      stat("Battery", battery) + stat("Price per kWh", finite(d.rate) ? "$" + fmt(d.rate, 3) : "Unpriced") + speed
+    : savingsStat(saved(d)) + range + energy + stat("Battery", battery) + speed;
+}
 const chargePlace = d => d.home ? "Home" : d.label || "Unknown location";
 const overnight = d => dayKey(d.start_ts) !== dayKey(d.end_ts);
 
@@ -816,7 +846,7 @@ function priceSection(d) {
   const busy = priceStatus?.ts === d.start_ts && priceStatus.busy ? " disabled" : "";
   return '<form class="price-panel price-form" id="price-form" novalidate><h3>' +
     (priced ? "Edit price" : "What did you pay?") + '</h3>' +
-    (priced ? "" : '<p class="charge-note">Add the price to count this session in your charging costs.</p>') +
+    (priced ? "" : '<p class="charge-note">Add the price to count this session in your charging costs and savings.</p>') +
     (canTotal(d) ? '<div class="energy-switch price-mode" role="group" aria-label="Enter the price as">' +
       [["total", "Total paid"], ["rate", "Per kWh"]].map(([id, text]) =>
         '<button type="button" data-price-mode="' + id + '" aria-pressed="' + (mode === id) + '"' + busy + '>' + text + '</button>').join("") +
@@ -997,7 +1027,8 @@ function chargeLedger() {
   const totalCost = priced.reduce((n,v)=>n+Math.round(v*100),0)/100;
   const energy = matches.every(d=>finite(d.kwh_added)) ? matches.reduce((n,d)=>n+d.kwh_added,0) : null;
   const summary = '<div class="charge-totals">' + stat("Sessions",fmt(matches.length)) + stat("Energy",withUnit(fmt(energy,1), " kWh")) +
-    stat(missing ? "Known cost" : "Total cost", priced.length || !matches.length ? dollars(totalCost) : "—") + '</div>' +
+    stat(missing ? "Known cost" : "Total cost", priced.length || !matches.length ? dollars(totalCost) : "—") +
+    ledgerSavings(matches) + '</div>' +
     unpricedNote(missing, f.unpriced && missing, missing ? 0 : elsewhere);
   // Once every listed session has a price, go back to showing them all.
   if (!missing) chargeFilter.unpriced = false;
@@ -1014,6 +1045,11 @@ function chargeLedger() {
     (listed.length ? '<div class="charge-more"><small>' + visible.length + ' of ' + listed.length + ' shown</small>' +
     (visible.length < listed.length ? '<button class="sub-button" data-more>Show next ' + Math.min(10,listed.length-visible.length) + '</button>' : "") + '</div>' : "");
 }
+function ledgerSavings(matches) {
+  const counted = matches.filter(d => finite(saved(d)));
+  if (!counted.length) return "";
+  return savingsStat(counted.reduce((n, d) => n + Math.round(saved(d) * 100), 0) / 100);
+}
 function unpricedNote(missing, showing, elsewhere = 0) {
   if (!missing && elsewhere) {
     const sessions = elsewhere + " unpriced " + (elsewhere === 1 ? "session" : "sessions");
@@ -1025,7 +1061,7 @@ function unpricedNote(missing, showing, elsewhere = 0) {
   const sessions = missing + " unpriced " + (missing === 1 ? "session" : "sessions");
   return '<p class="charge-note unpriced-note">' + (showing
     ? "Showing " + (missing === 1 ? "the " : "all ") + sessions + '. <button type="button" class="text-action" data-unpriced="off">Show all sessions</button>'
-    : sessions + ' excluded from cost. <button type="button" class="text-action" data-unpriced="on" aria-label="Show the ' + sessions + '">Show ' + (missing === 1 ? "it" : "them") + '</button>') + '</p>';
+    : sessions + ' excluded from cost and savings. <button type="button" class="text-action" data-unpriced="on" aria-label="Show the ' + sessions + '">Show ' + (missing === 1 ? "it" : "them") + '</button>') + '</p>';
 }
 
 function currentCharge(s) {
@@ -1166,6 +1202,7 @@ function renderDetails(quiet = false) {
       when(d.start_ts) +
       " – " +
       (overnight(d) ? when(d.end_ts) + " · Overnight" : clock(d.end_ts)) +
+      (d.kind === "charge" && chargeKind(d) ? " · " + esc(chargeKind(d)) : "") +
       // Away from home the price leads, editable; home uses the home rate.
       '</p>' + (d.kind === "charge" && !d.home ? priceSection(d) : "") +
       '<div class="two-stats detail-block">' +
@@ -1176,19 +1213,15 @@ function renderDetails(quiet = false) {
           stat("Efficiency", d.wh_per_mi > 0 ? withUnit(fmt(1000/d.wh_per_mi,2), " mi/kWh") : "—") +
           (finite(d.avg_mph) ? stat("Average speed", withUnit(fmt(d.avg_mph), " mph")) : "") +
           (finite(d.temp_f) ? stat("Temperature", withUnit(fmt(d.temp_f), " °F")) : "")
-        : (d.home ? stat("Session cost", dollars(cost(d))) +
-            stat("Price per kWh", finite(d.rate) ? "$"+fmt(d.rate,3) : "Unpriced") : "") +
-          stat("Duration",fmt((d.end_ts-d.start_ts)/60)+" min") +
-          stat("Energy added", withUnit(fmt(d.kwh_added, 1), " kWh")) +
-          stat("Charging type", d.charge_type || "Unknown") +
-          stat("Starting charge", withUnit(fmt(d.soc_start, 1), "%")) +
-          stat("Ending charge", withUnit(fmt(d.soc_end, 1), "%"))) +
+        : chargeStats(d)) +
       "</div>";
     if (d.kind === "drive") {
       const day = days.get(d.day || dayKey(d.start_ts));
       body.innerHTML += '<h3>Route</h3><p>' + esc(d.start_label || "Unknown departure") +
         ' → ' + esc(d.end_label || "Unknown arrival") + '</p>' +
-        (day && d.trace?.length > 1 ? routeMap(day,d) : "<p>No driving points recorded.</p>");
+        (day && d.trace?.length > 1 ? routeMap(day,d)
+          : day && !state.maps?.[day.key] && d.start_ts < chartNow() - 30 * 86400
+            ? "<p>Route maps are kept for the last 30 days.</p>" : "<p>No driving points recorded.</p>");
     }
   }
   applyIcons(body);
