@@ -370,9 +370,10 @@ function activityList() {
     sum.miles += t.miles; sum.kwh += t.kwh; sum.count += t.count;
     sum.charges += t.charges.length;
     sum.added += t.charges.reduce((n, c) => n + (c.kwh_added || 0), 0);
+    const places = esc([...new Set(t.charges.map(chargePlace))].join(", "));
     const charged = t.charges.length
-      ? '<span class="activity-charge"><i data-icon="bolt"></i>' +
-        esc([...new Set(t.charges.map(chargePlace))].join(", ")) + "</span>"
+      ? '<span class="activity-charge" title="' + places + '"><i data-icon="bolt"></i><span>' +
+        places + "</span></span>"
       : "";
     if (!t.count) {
       sum.parked++;
