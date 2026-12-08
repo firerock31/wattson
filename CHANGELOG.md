@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-07
+### Fixed
+- A small rise in battery level when the car wakes up is no longer counted
+  as a charging session. After a night asleep, the car's first reading can
+  be a few tenths of a percent higher than when it parked, and Wattson
+  showed that as a short Level 2 charge at home even though the car was
+  never plugged in. A rise under 1% now counts as a charge only when the
+  car reports being plugged in, and that night's battery drain is shown
+  instead of "plugged in".
+
 ## [0.15.1] - 2026-12-07
 ### Fixed
 - All activity no longer squeezes a day's date and drive summary into a
