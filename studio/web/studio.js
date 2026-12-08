@@ -1,7 +1,7 @@
 import { applyIcons } from "./icons.js?v=viewer-qa";
 import { PAINTS, paintById } from "./paints.js?v=r1-paints";
 import { DEFAULT_MODEL, MODELS, modelById, modelFromName } from "./models.js?v=order";
-import { navigation } from "./navigation.js?v=wattson-0.11.0";
+import { navigation } from "./navigation.js?v=wattson-0.16.0";
 
 const $ = (id) => document.getElementById(id);
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -887,7 +887,7 @@ async function savePrice(d, rate) {
   try {
     if (state.mode === "demo") await new Promise(resolve => setTimeout(resolve, 450));
     else {
-      const response = await fetch("/api/charge-cost", {
+      const response = await fetch("api/charge-cost", {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ start_ts: ts, cost_per_kwh: rate === null ? "" : rate }),

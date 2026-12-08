@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- Every link, request and redirect the dashboards make is now relative, so
+  Wattson also works behind a proxy that serves it under a path, such as
+  `https://example.com/wattson/`. This prepares for a Home Assistant
+  add-on, which shows Wattson in Home Assistant's sidebar under its own
+  path. Serving at the site root works as before.
+- With a dashboard password set, a page that needs signing in now shows the
+  sign-in form at its own address instead of redirecting to `/login`. A
+  price saved from Studio after the sign-in has expired now says to sign in
+  again, instead of failing with a general error.
+
+### Fixed
+- Saving a charging price in Wattson Classic returns to Classic's charging
+  section again. Since Studio became the home page, it went to Studio.
 
 ## [0.15.3] - 2026-12-07
 ### Changed

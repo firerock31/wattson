@@ -117,7 +117,7 @@ class LoginTests(RouteTestCase):
     def test_good_login_sets_cookie_with_303(self):
         resp = self.post_login(TOKEN)
         self.assertEqual(resp.status_code, 303)
-        self.assertEqual(resp.headers["Location"], "/")
+        self.assertEqual(resp.headers["Location"], "./")
         cookie = resp.headers["Set-Cookie"]
         self.assertTrue(cookie.startswith(f"{SESSION_COOKIE}="))
         self.assertIn("HttpOnly", cookie)
@@ -134,7 +134,7 @@ class LoginTests(RouteTestCase):
     def test_logout_clears_cookie(self):
         resp = self.client.post("/logout")
         self.assertEqual(resp.status_code, 303)
-        self.assertEqual(resp.headers["Location"], "/login")
+        self.assertEqual(resp.headers["Location"], "login")
         cookie = resp.headers["Set-Cookie"]
         self.assertTrue(cookie.startswith(f"{SESSION_COOKIE}=;"))
         self.assertIn("Max-Age=0", cookie)
