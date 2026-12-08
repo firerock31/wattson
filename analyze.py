@@ -35,6 +35,24 @@ CHARGE_MIN_SOC_DELTA = 0.3  # % SoC gain that counts as a charge session
 # (BMS re-quantization on wake), not energy flow. The stale tail below is the
 # longest suffix staying within one quantum of its max.
 SOC_QUANTUM = 0.1
+# Waking after a night's rest, the car can report a few tenths of a percent
+# more than when it went to sleep (say 52.8% -> 53.1%) while the charger
+# reports "ready", unplugged, all along. A rise below this, with the charger
+# never reporting anything but charging_ready, is that reading settling,
+# not a charge. A charge the polls missed adds far more.
+WAKE_BUMP_MAX_SOC = 1.0
+PLUGGED_STATES = ("charging_active", "charging_complete",
+                  "charging_scheduled", "charging_user_stopped")
+
+
+def _unplugged_throughout(snaps: list[dict]) -> bool:
+    """The charger reported only charging_ready (not plugged in) here.
+
+    False when no state was reported at all: then there is no evidence
+    either way, and the battery readings decide as before.
+    """
+    states = {s.get("charger_state") for s in snaps} - {None, ""}
+    return states == {"charging_ready"}
 
 
 def haversine_mi(a, b) -> float:
@@ -415,9 +433,7 @@ def _drain_span(t0: int, t1: int, span_snaps: list[dict],
     park_hours = (t1 - t0) / 3600.0
     if park_hours * 3600 < DRAIN_MIN_GAP:
         return
-    plugged = any((s.get("charger_state") or "") in
-                  ("charging_active", "charging_complete",
-                   "charging_scheduled", "charging_user_stopped")
+    plugged = any((s.get("charger_state") or "") in PLUGGED_STATES
                   for s in span_snaps)
     row = {
         "sleep_ts": t0, "wake_ts": t1, "wake_count": 0,
@@ -471,6 +487,11 @@ def _drain_span(t0: int, t1: int, span_snaps: list[dict],
         drains.append(row)
         return
     d_soc = (start[1].get("soc") or 0) - (end[1].get("soc") or 0)
+    if -WAKE_BUMP_MAX_SOC < d_soc < 0 and _unplugged_throughout(span_snaps):
+        # A small rise with the charger reporting "ready" all along is the
+        # reading settling on wake (see WAKE_BUMP_MAX_SOC), not a charge.
+        d_soc = 0.0
+        row["approx"] = 1
     if d_soc < -0.15:
         # Battery gained real charge while parked (past one gauge step
         # of wake recalibration): it was plugged in, even if no charging
@@ -564,10 +585,13 @@ def _trim_stale_tail(seg: list[dict]) -> list[dict]:
 
 
 def _close_charge(seg: list[dict], charges: list[dict]) -> None:
+    unplugged = _unplugged_throughout(seg)
     seg = _trim_stale_tail(seg)
     gain = (seg[-1]["soc"] or 0) - (seg[0]["soc"] or 0)
     if gain < CHARGE_MIN_SOC_DELTA:
         return
+    if unplugged and gain < WAKE_BUMP_MAX_SOC:
+        return  # the reading settling on wake, not a charge
     cap = _capacity(seg)
     a, b = seg[0], seg[-1]
     hours = (b["ts"] - a["ts"]) / 3600.0

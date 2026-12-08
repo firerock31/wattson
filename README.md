@@ -11,6 +11,16 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.15.2: no more phantom charges on wake
+
+When your car wakes up after a night parked, its battery can read a few
+tenths of a percent higher than when you left it. Wattson used to count that
+as a short Level 2 charge at home even though you never plugged in. Small
+rises like that now count as charging only when the car says it's plugged
+in, and that night's battery drain shows up instead. The phantom session
+disappears on your next poll. See [CHANGELOG.md](CHANGELOG.md) for the
+details.
+
 ## New in 0.15.1: tidier activity list
 
 Studio's All activity list stays readable on a phone when a day has several
@@ -206,8 +216,9 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-a tidier All activity list on busy charging days (0.15.1, thanks @gdalgas).
-Before that, **savings vs gas in Studio** (0.15.0), with gas prices from the
+no more phantom charging sessions when the car wakes up (0.15.2).
+Before that, a tidier All activity list on busy charging days (0.15.1,
+thanks @gdalgas), and **savings vs gas in Studio** (0.15.0), with gas prices from the
 EIA and a gas car that matches your model.
 Earlier, **charging prices in Studio** (0.13.0), with an
 unpriced-sessions list, richer drive details and a guard against impossible
