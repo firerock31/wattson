@@ -1592,7 +1592,7 @@ dialog[open]::backdrop {
 .energy .chart-caption { margin:12px 0 0; padding-top:10px; border-top:1px solid #dce3dc; font-family:inherit; font-size:12px; line-height:1.4; }
 .chart .charge-window { fill:#e87744; }
 
-/* All activity: one row per calendar day; parked days stay slim. */
+/* All activity: one row per calendar day, parked days included. */
 .activity-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .activity-head .day-summary { margin:0; }
 .activity-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; width:100%; padding:13px 0; border-top:1px solid var(--stroke); text-align:left; }
@@ -1600,9 +1600,6 @@ dialog[open]::backdrop {
 .activity-row strong { font-size:15px; }
 .activity-row small { color:var(--muted); font-size:12px; line-height:1.5; }
 .activity-row:hover strong { color:#526944; }
-.activity-row.parked { padding:7px 0; }
-.activity-row.parked strong { font-size:13px; font-weight:500; color:var(--muted); }
-.activity-row.parked > span:first-child { display:flex; align-items:baseline; gap:10px; }
 .activity-charge { flex:0 1 auto; max-width:100%; min-width:0; display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:99px; background:#e6efdf; color:#3f5a35; font-size:11px; }
 .activity-charge i { flex:none; font-size:12px; }
 .activity-charge span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
