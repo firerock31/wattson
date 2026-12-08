@@ -11,6 +11,13 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.15.1: tidier activity list
+
+Studio's All activity list stays readable on a phone when a day has several
+charging stops. The places move below the day's summary and are shortened,
+so the date and drives keep their room. Thanks again, @gdalgas, for finding
+and fixing it. See [CHANGELOG.md](CHANGELOG.md) for the details.
+
 ## New in 0.15.0: savings vs gas in Studio
 
 Studio's Charging history now shows how much you've saved compared with a
@@ -199,9 +206,10 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-**savings vs gas in Studio** (0.15.0), with gas prices from the EIA and a
-gas car that matches your model.
-Before that, **charging prices in Studio** (0.13.0), with an
+a tidier All activity list on busy charging days (0.15.1, thanks @gdalgas).
+Before that, **savings vs gas in Studio** (0.15.0), with gas prices from the
+EIA and a gas car that matches your model.
+Earlier, **charging prices in Studio** (0.13.0), with an
 unpriced-sessions list, richer drive details and a guard against impossible
 battery readings. Then settings that follow your car's model (0.12.1), and **the R1T and
 R1S in Wattson Studio** (0.12.0), with a model picker, R1
