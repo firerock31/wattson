@@ -378,7 +378,7 @@ function activityList() {
     if (!t.count) {
       sum.parked++;
       return '<button class="activity-row parked" data-day="' + key + '"><span><strong>' +
-        dayTitle(key) + "</strong><small>Parked</small></span>" + charged + "</button>";
+        dayTitle(key) + "</strong><small>Parked · no drives</small></span>" + charged + "</button>";
     }
     return '<button class="activity-row" data-day="' + key + '"><span><strong>' + dayTitle(key) +
       "</strong><small>" + daySummary(day) + "</small></span>" + charged + "</button>";

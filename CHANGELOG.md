@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-07
+### Changed
+- Studio's All activity list shows a parked day like any other day: the
+  date at full size, with "Parked · no drives" underneath. Parked days used
+  to be squeezed into a smaller, greyed-out row that could look disabled
+  next to days with drives.
+
 ## [0.15.2] - 2026-12-07
 ### Fixed
 - A small rise in battery level when the car wakes up is no longer counted

@@ -11,6 +11,13 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.15.3: clearer parked days
+
+Studio's All activity list now shows days when the car stayed parked the
+same way as days with drives, with "Parked · no drives" under the date, so
+quiet days no longer look greyed out. See [CHANGELOG.md](CHANGELOG.md) for
+the details.
+
 ## New in 0.15.2: no more phantom charges on wake
 
 When your car wakes up after a night parked, its battery can read a few
@@ -216,8 +223,9 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-no more phantom charging sessions when the car wakes up (0.15.2).
-Before that, a tidier All activity list on busy charging days (0.15.1,
+clearer parked days in the All activity list (0.15.3).
+Before that, no more phantom charging sessions when the car wakes up
+(0.15.2), a tidier All activity list on busy charging days (0.15.1,
 thanks @gdalgas), and **savings vs gas in Studio** (0.15.0), with gas prices from the
 EIA and a gas car that matches your model.
 Earlier, **charging prices in Studio** (0.13.0), with an
