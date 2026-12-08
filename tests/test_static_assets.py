@@ -38,8 +38,8 @@ class StaticAssetsTests(unittest.TestCase):
             os.environ.pop("WATTSON_DEMO", None)
             report.generate()
         html = self.output.read_text()
-        self.assertIn('<link rel="stylesheet" href="/dashboard.css">', html)
-        self.assertIn('<script src="/dashboard.js"></script>', html)
+        self.assertIn('<link rel="stylesheet" href="dashboard.css">', html)
+        self.assertIn('<script src="dashboard.js"></script>', html)
         self.assertNotIn("var _navCar", html)
         self.assertNotIn("--bg:#0f0f11", html)
 
@@ -51,9 +51,9 @@ class StaticAssetsTests(unittest.TestCase):
         html = self.output.read_text()
         self.assertIn("var _navCar", html)
         self.assertIn("--bg:#0f0f11", html)
-        self.assertNotIn('<script src="/dashboard.js">', html)
+        self.assertNotIn('<script src="dashboard.js">', html)
         self.assertNotIn(
-            '<link rel="stylesheet" href="/dashboard.css">', html)
+            '<link rel="stylesheet" href="dashboard.css">', html)
         # The demo shows the Send destination button, flagged so
         # the modal runs in demo mode (no server behind the page).
         self.assertIn('id="navopen"', html)

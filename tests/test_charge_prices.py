@@ -294,6 +294,9 @@ class ChargePriceEndpointTests(unittest.TestCase):
             "charge_id": "999", "start_ts": "100", "cost_per_kwh": "0.5"},
             headers={"Origin": "http://localhost"})
         self.assertEqual(resp.status_code, 303)
+        # Back to Classic's charging section, relative so a path prefix
+        # (Home Assistant's Ingress) is kept.
+        self.assertEqual(resp.headers["Location"], "../classic#charging")
         self.assertEqual(self.prices(), [(100, 0.5), (300, 0.6)])
 
     def test_reassign_moves_orphan_via_endpoint(self):
@@ -335,7 +338,7 @@ class OrphanDisplayTests(unittest.TestCase):
         html = report._charges_html(
             [], orphans=[(1700000000, 0.48)], ambiguous=())
         self.assertIn("has no matching session any more", html)
-        self.assertIn("/api/charge-price-reassign", html)
+        self.assertIn('action="api/charge-price-reassign"', html)
         self.assertIn("Remove orphan", html)
         self.assertIn("$0.48/kWh", html)
 

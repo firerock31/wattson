@@ -17,7 +17,7 @@ async function api(path, body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-  const response = await fetch("/api/nav/" + path, options);
+  const response = await fetch("api/nav/" + path, options);
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw Error(
       "Navigation is unavailable. Check the dashboard connection.",
