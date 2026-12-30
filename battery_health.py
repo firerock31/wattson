@@ -100,6 +100,7 @@ def usable_samples(snaps: list[dict], temp_at=None) -> list[dict]:
             continue
         last_key = key
         soc, rng, odo = s.get("soc"), s.get("range_mi"), s.get("odometer")
+        temp = temp_at(s) if temp_at else s.get("temp_f")
         out.append({
             "ts": s["ts"],
             "capacity": s["capacity_kwh"],
@@ -109,7 +110,8 @@ def usable_samples(snaps: list[dict], temp_at=None) -> list[dict]:
                        if _positive(odo) else None),
             "settled": (s.get("charger_state") not in CHARGING_STATES
                         and (woke is None or s["ts"] - woke >= WAKE_SETTLE_S)),
-            "temp_f": temp_at(s) if temp_at else s.get("temp_f"),
+            "temp_f": (temp if isinstance(temp, (int, float)) and math.isfinite(temp)
+                       else None),
         })
     return out
 

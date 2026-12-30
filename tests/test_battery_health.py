@@ -274,6 +274,13 @@ class TemperatureJoinTests(DatabaseCase):
 
 
 class ExportTests(DatabaseCase):
+    def test_nonfinite_weather_is_missing_not_an_export_error(self):
+        self.seed(1)
+        with db.connect() as con:
+            con.execute("UPDATE weather_cache SET temp_f=?", (math.inf,))
+        data = self.client.get("/api/battery-health.json").get_json()
+        self.assertIsNone(data["weeks"][0]["ambient_temp_f_median"])
+
     def test_export_holds_only_coarse_anonymous_weekly_values(self):
         self.seed(60)
         data = self.client.get("/api/battery-health.json").get_json()
@@ -374,6 +381,9 @@ class DashboardTests(DatabaseCase):
 class WeatherFillTests(DatabaseCase):
     def setUp(self):
         super().setUp()
+        clock = mock.patch("weather.datetime", wraps=datetime)
+        clock.start().now.return_value = datetime(2026, 11, 1, tzinfo=LOCAL_TZ)
+        self.addCleanup(clock.stop)
         patcher = mock.patch.dict("weather._neg", clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -400,10 +410,12 @@ class WeatherFillTests(DatabaseCase):
         self.assertEqual(self.fill(OSError), (0, []))
 
     def test_today_is_left_until_it_is_over(self):
-        now = datetime.now(LOCAL_TZ)
+        now = weather.datetime.now(LOCAL_TZ)
         with db.connect() as con:
-            con.execute("INSERT INTO snapshots (ts, lat, lon) VALUES (?, 1, 2)",
+            con.execute("INSERT INTO snapshots (ts, lat, lon, capacity_kwh) VALUES (?, 1, 2, 90)",
                         (int(now.timestamp()),))
+            con.execute("INSERT INTO snapshots (ts, lat, lon) VALUES (?, 1, 2)",
+                        (int(now.timestamp()) - 86400,))
         self.assertEqual(self.fill(OSError), (0, []))
 
     def test_older_days_use_the_archive(self):
@@ -413,7 +425,7 @@ class WeatherFillTests(DatabaseCase):
             urls.append(request.full_url)
             return closing(io.BytesIO(b"{}"))
 
-        today = datetime.now(LOCAL_TZ).date()
+        today = weather.datetime.now(LOCAL_TZ).date()
         with mock.patch("urllib.request.urlopen", urlopen):
             for age in (30, 200):
                 weather._fetch_day((today - timedelta(days=age)).isoformat(), 1, 2)

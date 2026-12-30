@@ -9,6 +9,7 @@ days without a drive, which Battery health needs: capacity follows the
 weather whether or not the car moves.
 """
 import json
+import math
 import random
 import time
 import urllib.parse
@@ -45,7 +46,7 @@ def _fetch_day(day, lat, lon):
     hourly = data.get("hourly") or {}
     out = {}
     for t, v in zip(hourly.get("time") or [], hourly.get("temperature_2m") or []):
-        if v is not None:
+        if v is not None and math.isfinite(float(v)):
             out[int(t[11:13])] = float(v)  # t like "2026-09-27T14:00"
     return out
 
@@ -97,8 +98,8 @@ def fill_days(con, limit=5):
     """Cache weather for past days that have readings but no weather yet.
 
     At most `limit` days per call, so a long history fills in over many
-    polls. Stops at the first failure and then waits, so an outage never
-    slows polling; the random order keeps one bad day from blocking the
+    polls. Stops at the first failure and backs off within this process;
+    the random order keeps one bad day from blocking the
     others. Commits after each day: no write lock is held while fetching.
     """
     if _neg.get("fill", 0) > time.time() - _NEG_TTL:
@@ -123,7 +124,8 @@ def fill_days(con, limit=5):
                       for d in (day, day + timedelta(days=1)))
         spot = con.execute(
             "SELECT lat, lon FROM snapshots WHERE ts >= ? AND ts < ?"
-            " AND lat IS NOT NULL AND lon IS NOT NULL ORDER BY ts DESC LIMIT 1",
+            " AND capacity_kwh > 0 AND lat BETWEEN -90 AND 90"
+            " AND lon BETWEEN -180 AND 180 ORDER BY ts DESC LIMIT 1",
             (start, end)).fetchone()
         if spot is None:
             continue
