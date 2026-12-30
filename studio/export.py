@@ -105,17 +105,13 @@ def gas_prices(fallback):
         return lambda day: fallback
 
 
-_NOT_COMPUTED = object()
+def battery_verdict(result):
+    """Classic's Battery health verdict, or None when it has nothing to say.
 
-
-def battery_verdict(db, result):
-    """Classic's Battery health verdict, or None when it has nothing to say."""
+    `result` is the analysis Classic was built from. Studio never runs its
+    own: a second run could see other data and reach another verdict.
+    """
     import battery_health
-    if result is _NOT_COMPUTED:
-        try:
-            result = battery_health.analyze_db(db)
-        except sqlite3.Error:  # a database from before the columns it needs
-            return None
     return result and dict(verdict=battery_health.headline(result),
                            confidence=result["confidence"],
                            change_pct=round(result["change_pct"], 1),
@@ -124,7 +120,7 @@ def battery_verdict(db, result):
                            shifts=battery_health.shift_notes(result))
 
 
-def read_tracker(path, now, health=_NOT_COMPUTED):
+def read_tracker(path, now, health=None):
     """Read Studio's data in one consistent, read-only transaction.
 
     Returns (state, day_paths). Optional columns read as null, so older
@@ -228,7 +224,7 @@ def read_tracker(path, now, health=_NOT_COMPUTED):
             state["efficiency"] = db.execute(
                 "SELECT SUM(miles) / NULLIF(SUM(kwh_used), 0) FROM trips "
                 "WHERE miles IS NOT NULL AND kwh_used > 0").fetchone()[0]
-        state["battery_health"] = battery_verdict(db, health)
+        state["battery_health"] = battery_verdict(health)
     state["timezone"] = LOCAL_TZ.key
     return state, day_paths
 
@@ -288,12 +284,15 @@ def write_maps(target, day_paths, today):
 
 
 def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None,
-            health=_NOT_COMPUTED):
+            health=None):
     """Write Studio into the dashboard folder `target`.
 
     vehicle_model ("R2", "R1T" or "R1S") opens Studio on the matching 3D
     model; it defaults to config.VEHICLE_MODEL (the setting, else the model
     saved when linking). The picker is visual only.
+
+    health is the battery_health analysis Classic shows, or None for no
+    Battery health section.
 
     demo, when given, is a dict of extra demo-only fields (sample places,
     the example charging session); it also switches Studio into demo mode,

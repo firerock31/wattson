@@ -2503,19 +2503,28 @@ def generate() -> None:
     tmp.write_text(doc)
     os.replace(tmp, REPORT_PATH)      # visitors never see a half-written page
     print(f"report -> {REPORT_PATH}")
-    if not _is_demo:
-        _publish_studio(vehicle_name, vehicle_model, health)
+    _publish_studio(vehicle_name, vehicle_model, health)
 
 
 def _publish_studio(vehicle_name: str, vehicle_model: str, health) -> None:
-    """Refresh Wattson Studio beside this page. Never breaks the build:
-    Classic stays available even if Studio's export fails."""
+    """Refresh Wattson Studio from the same analysis as this page, so the two
+    cannot disagree. Never breaks the build: Classic stays available even if
+    Studio's export fails."""
+    target, demo = REPORT_PATH.parent, None
+    if os.environ.get("WATTSON_DEMO"):
+        if target.name != "classic":  # one page on its own, without Studio
+            return
+        # The static demo has Studio as its home page, above classic/.
+        from demo import STUDIO_DEMO as demo
+        target = target.parent
     try:
         import db
         from studio.export import publish
-        publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time(),
+        publish(target, db.DB_PATH, vehicle_name, time.time(), demo=demo,
                 vehicle_model=vehicle_model, health=health)
     except Exception as exc:
+        if demo:
+            raise
         print(f"studio export failed: {exc}")
 
 

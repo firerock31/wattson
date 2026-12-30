@@ -671,11 +671,42 @@ class DashboardTests(DatabaseCase):
         with mock.patch.dict(os.environ, {"WATTSON_DEMO": "1"}):
             self.assertNotIn("/api/", report._battery_health_html(health))
 
-    def test_studio_gets_the_same_verdict(self):
-        self.seed(300, cold_kwh=0.06)
-        state, _ = studio_export.read_tracker(self.database, 1_800_000_000)
-        self.assertEqual(state["battery_health"]["verdict"],
-                         "Consistent with cold weather")
+    def test_studio_always_shows_the_analysis_classic_was_built_from(self):
+        self.seed(400, cold_kwh=0.06)
+        self.install("step", 250)
+        with db.connect() as con:
+            con.execute("UPDATE snapshots SET capacity_kwh = capacity_kwh - 3"
+                        " WHERE sw_version = 'step'")
+        demo = self.root / "www" / "classic" / "index.html"
+        for page, env in ((self.page, {}), (demo, {"WATTSON_DEMO": "1"})):
+            self.page = page
+            studio = page.parent.parent if env else page.parent
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), \
+                    mock.patch("report.REPORT_PATH", page):
+                with db.connect() as con:
+                    con.execute("UPDATE snapshots SET sw_version = NULL")
+                before = self.card()
+                stale = json.loads((studio / "telemetry.json").read_text())["battery_health"]
+                # Studio must follow every rebuild of Classic: here the versions
+                # turn up later and change the verdict.
+                self.install("2026.40.1", 0)
+                self.install("2026.47.0", 250)
+                with mock.patch.object(bh, "analyze_db", wraps=bh.analyze_db) as run:
+                    card = self.card()
+                run.assert_called_once()
+                shown = json.loads((studio / "telemetry.json").read_text())["battery_health"]
+                self.assertIn(stale["verdict"], before)
+                self.assertNotEqual(stale["verdict"], shown["verdict"])
+                self.assertIn(f"{shown['verdict']} ({shown['confidence']} confidence)", card)
+                for line in (shown["note"], shown["software"], *shown["shifts"]):
+                    self.assertIn(report._esc(line), card)
+
+    def test_studio_does_not_analyze_on_its_own(self):
+        self.seed(300)
+        with mock.patch.object(bh, "analyze_db") as run:
+            state, _ = studio_export.read_tracker(self.database, 1_800_000_000)
+        run.assert_not_called()
+        self.assertIsNone(state["battery_health"])
 
     def test_publish_reuses_classic_analysis_even_without_data(self):
         for n in (0, 300):

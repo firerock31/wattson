@@ -85,6 +85,13 @@ DEMO_DESTINATIONS = [
     ("Griffith Observatory", "Los Feliz, Los Angeles, CA"),
     ("Old Pasadena", "Pasadena, CA"),
 ]
+# Demo-only fields for Studio; they also switch it into demo mode.
+STUDIO_DEMO = dict(
+    # Sample destinations for the simulated Send destination panel.
+    places=[{"name": name, "address": address} for name, address in DEMO_DESTINATIONS],
+    # The "Preview active charge" example on the Energy panel.
+    example_charge=dict(soc=64, kw=10.8, target=90, minutes=127),
+)
 # Short hops (coffee, pharmacy) on these day indexes: (drives, total miles).
 ERRANDS = {2: (2, 1.4), 16: (1, 0.8), 23: (3, 2.1), 27: (1, 0.6)}
 # Nights to skip home charging on (day indexes), so the next day's away
@@ -489,18 +496,9 @@ def main():
                           else first_ts + day * 86400 + 3600)
             _tires.store_and_evaluate(con, payload, now=reading_ts)
 
+    # Writes Wattson Studio too, from the same analysis.
     from report import generate
     generate()
-
-    # Wattson Studio, the interactive dashboard, from the same database.
-    import db
-    from studio.export import publish
-    publish(out / "www", db.DB_PATH, VEHICLE, _time.time(), demo=dict(
-        # Sample destinations for the simulated Send destination panel.
-        places=[{"name": name, "address": address} for name, address in DEMO_DESTINATIONS],
-        # The "Preview active charge" example on the Energy panel.
-        example_charge=dict(soc=64, kw=10.8, target=90, minutes=127),
-    ))
 
     miles = sum(t["miles"] or 0 for t in trips)
     print(f"\ndemo complete: {miles:.0f} miles, {len(trips)} trips, "
