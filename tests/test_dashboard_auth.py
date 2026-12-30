@@ -1,4 +1,5 @@
 import os
+import pathlib
 import unittest
 from unittest import mock
 
@@ -138,6 +139,24 @@ class LoginTests(RouteTestCase):
         cookie = resp.headers["Set-Cookie"]
         self.assertTrue(cookie.startswith(f"{SESSION_COOKIE}=;"))
         self.assertIn("Max-Age=0", cookie)
+
+
+    def test_form_reaches_login_from_any_address(self):
+        # nginx shows this page at whatever address needed the login.
+        for uri, action in (
+                ("/", "login"), ("/classic", "login"), ("/login", "login"),
+                ("/api/charges.csv", "../login"),
+                ("/api/nav/map?next=/a/b", "../../login")):
+            with self.subTest(uri=uri):
+                page = self.client.get(
+                    "/login", headers={"X-Original-URI": uri}).text
+                self.assertIn(f'action="{action}"', page)
+
+    def test_nginx_tells_login_the_address(self):
+        conf = (pathlib.Path(__file__).parent.parent / "web" /
+                "nginx.conf").read_text()
+        block = conf.split("location = /login {")[1].split("}")[0]
+        self.assertIn("proxy_set_header X-Original-URI $request_uri;", block)
 
 
 class TokenFromEnvTests(unittest.TestCase):

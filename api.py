@@ -443,6 +443,18 @@ def set_charge_cost():
     return jsonify({"ok": True, "cost_per_kwh": cost})
 
 
+def _login_action():
+    """Where the sign-in form posts, relative to the page showing it.
+
+    nginx answers any gated address with this page, so on
+    /api/charges.csv a plain "login" would post to /api/login. nginx
+    passes the address the browser asked for (without any outer path
+    prefix); step up one level for each folder in it.
+    """
+    path = request.headers.get("X-Original-URI", request.path).split("?")[0]
+    return "../" * max(0, path.count("/") - 1) + "login"
+
+
 def _login_page(error, code):
     message = LOGIN_ERRORS.get(error)
     err = f'<p style="color:#ff6b6b">{message}</p>' if message else ""
@@ -451,7 +463,7 @@ def _login_page(error, code):
         ' initial-scale=1"><title>Wattson login</title></head>'
         '<body style="background:#0b0d10;color:#fff;font-family:sans-serif;'
         'padding:40px;max-width:320px;margin:0 auto">'
-        '<form method="post" action="login"'
+        f'<form method="post" action="{_login_action()}"'
         ' style="display:flex;flex-direction:column;gap:12px">'
         '<h1 style="margin:0">Wattson</h1>'
         '<p style="margin:0;color:#9aa0a6">This dashboard is private.</p>'

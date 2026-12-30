@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Fixed
+- With a dashboard password set, signing in from a download link (such as
+  `/api/charges.csv`) works again. Since 0.16.0 the form posted to the wrong
+  address and never signed you in. Restart the `web` container after updating:
+  `web/nginx.conf` changed.
+- When your sign-in has expired, Send destination in Studio now asks you to
+  sign in again instead of blaming the dashboard connection.
 
 ## [0.16.0] - 2026-12-30
 ### Added

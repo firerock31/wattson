@@ -18,6 +18,10 @@ async function api(path, body) {
       body: JSON.stringify(body),
     });
   const response = await fetch("api/nav/" + path, options);
+  if (response.status === 401)
+    throw Object.assign(Error("Sign in to the dashboard again."), {
+      code: "signin",
+    });
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw Error(
       "Navigation is unavailable. Check the dashboard connection.",
