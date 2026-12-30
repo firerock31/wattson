@@ -12,7 +12,7 @@ icons.
 Data semantics:
 - Trip durations marked ~ are poll-bracketed upper bounds, not drive time.
 - Energy math uses Rivian's rated 87.9 kWh usable capacity (the API's
-  batteryCapacity=91.4 is stored raw for the pack-health trend only).
+  batteryCapacity=91.4 is stored raw for the battery health trend only).
   Validated against the car's own trip meter; a ~4% over-read
   vs the car remains unexplained.
 - Averages always state their sample size.
@@ -26,10 +26,14 @@ import json
 import math
 import os
 import time
+import traceback
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta
+from operator import itemgetter
 from pathlib import Path
 
+import battery_health
 from analyze import activity_segments
 from config import (HOME_LAT, HOME_LON,
                     ODOMETER_METERS_PER_UNIT,
@@ -43,6 +47,7 @@ from dashboard_auth import token_from_env
 
 GREEN = "#7ed321"
 AMBER = "#f5a623"
+BLUE = "#5ac8fa"
 RED = "#ff5a52"
 
 CHARGE_TARGET_PCT = 90.0  # daily charge limit (100 for trips)
@@ -505,18 +510,23 @@ def _timeline_strip(periods: list[dict], bad: set) -> str:
     return (f'<svg viewBox="0 0 {w} {h}" class="timeline" role="img">'
             + "".join(parts) + "</svg>")
 
+# Room right of a chart's last point for the half of its label past it.
+CHART_RIGHT = 24
+
+
 def _battery_svg(series: list[tuple[str, float]]) -> str:
     """End-of-day SoC line chart. series: (day_label, soc)."""
     w, h = 600, 200
     top, bot = 18, 34
+    right = w - CHART_RIGHT
     lo, hi = 0, 100
-    def X(i): return 34 + (w - 52) * (i / max(len(series) - 1, 1))
+    def X(i): return 34 + (right - 34) * (i / max(len(series) - 1, 1))
     def Y(v): return top + (h - top - bot) * (1 - (v - lo) / (hi - lo))
     grid = []
     for gv in (25, 50, 75):
         y = Y(gv)
         grid.append(
-            f'<line x1="34" y1="{y:.1f}" x2="{w - 18}" y2="{y:.1f}"'
+            f'<line x1="34" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"'
             f' class="grid"/>'
             f'<text x="28" y="{y + 4:.1f}" text-anchor="end"'
             f' class="axis">{gv}%</text>')
@@ -536,66 +546,165 @@ def _battery_svg(series: list[tuple[str, float]]) -> str:
         f' stroke-linecap="round"/>' + dots + "</svg>")
 
 
-def _pack_svg(series: list[tuple[str, float, float]],
-              baseline_label: str = "") -> str:
-    """Dual indexed trend: pack capacity vs implied full range, each = 100
-    at the fixed baseline (first week of data). series: (label, cap_idx,
-    range_idx).
+def _pack_svg(view: dict, adjusted_name: str | None, narrow: bool = False) -> str:
+    """One view from battery_health.chart_views(): capacity against implied
+    range, both 100 at the first week, with the adjusted capacity on top.
 
-    The y-axis is anchored at 100 on top and extends only downward (floor
-    90 unless the data dips lower): for a degradation chart the only
-    direction that matters is down, so headroom above 100 would waste
-    space and exaggerate BMS noise. The top extends only if a reading
-    ever lands above 100 (BMS recalibration)."""
-    w, h = 600, 210
-    top, bot = 18, 30
-    vals = [v for _, c, r in series for v in (c, r)]
-    lo = min(90.0, math.floor(min(vals) - 1.0))
-    hi = 100.0 if max(vals) <= 100.0 else math.ceil(max(vals) + 0.5)
-    def X(i): return 40 + (w - 58) * (i / max(len(series) - 1, 1))
+    narrow is drawn for a phone, where the wide one would shrink until its
+    labels are unreadable.
+    """
+    points, marks = view["points"], view["marks"]
+    lo, hi = view["low"], view["high"]
+    w, h = (330, 230) if narrow else (600, 230)
+    top, bot, left = 18, 30, 34
+    right = w - CHART_RIGHT
+    spacing = (right - left) / max(len(points) - 1, 1)
+    def X(i): return left + spacing * i
     def Y(v): return top + (h - top - bot) * (1 - (v - lo) / (hi - lo))
     step = 2 if (hi - lo) <= 12 else 5
     grid = []
-    gv = math.ceil(lo / step) * step
-    while gv <= hi:
+    for gv in range(math.ceil(lo / step) * step, hi + 1, step):
         y = Y(gv)
         grid.append(
-            f'<line x1="40" y1="{y:.1f}" x2="{w - 18}" y2="{y:.1f}"'
+            f'<line x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"'
             f' class="grid"/>'
-            f'<text x="34" y="{y + 4:.1f}" text-anchor="end"'
-            f' class="axis">{gv:g}</text>')
-        gv += step
-    def line(idxs, color):
-        pts = " ".join(f"{X(i):.1f},{Y(v):.1f}"
-                       for i, v in enumerate(idxs))
-        dots = "".join(
-            f'<circle cx="{X(i):.1f}" cy="{Y(v):.1f}" r="4.5"'
-            f' fill="{color}"/>' for i, v in enumerate(idxs))
-        return (f'<polyline points="{pts}" fill="none" stroke="{color}"'
-                f' stroke-width="3" stroke-linejoin="round"'
-                f' stroke-linecap="round"/>' + dots)
-    cap = [c for _, c, _ in series]
-    rng = [r for _, _, r in series]
-    n = len(series)
-    lstep = max(1, math.ceil(n / 6))  # ~6 x labels no matter the span
+            f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end"'
+            f' class="axis">{gv}</text>')
+    dot = max(1.5, min(4.5, spacing * 0.3))
+    def line(values, color, r):
+        runs = [[]]  # a gap where a value is unknown
+        for i, v in enumerate(values):
+            if v is None:
+                runs.append([])
+            else:
+                runs[-1].append((X(i), Y(v)))
+        return "".join(
+            f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in run)}"'
+            f' fill="none" stroke="{color}"'
+            f' stroke-width="{min(3, dot + 0.5):.1f}" stroke-linejoin="round"'
+            f' stroke-linecap="round"/>'
+            + "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}"'
+                      f' fill="{color}"/>' for x, y in run)
+            for run in runs if run)
+    ticks, label_from = [], 0.0
+    for at, version, day in marks:
+        x = X(at)
+        # Rough width of the label, centred but kept inside the chart. One
+        # that would run into the last is left to the tooltip and the list.
+        half = 3.2 * len(version)
+        mid = min(max(x, half), w - half)
+        shown = mid - half >= label_from
+        if shown:
+            label_from = mid + half + 5
+        ticks.append(
+            f'<g><title>Software {_esc(version)}, {_esc(day)}</title>'
+            f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{h - bot}"'
+            ' class="markhit"/>'
+            f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{h - bot}"'
+            ' class="mark"/></g>'
+            + (f'<text x="{mid:.1f}" y="11" text-anchor="middle"'
+               f' class="axis">{_esc(version)}</text>' if shown else ""))
+    # Evenly spaced labels, counted back from the last point so it has one.
+    last = len(points) - 1
+    every = math.ceil(max(last, 1) / (4 if narrow else 6))
     labels = "".join(
         f'<text x="{X(i):.1f}" y="{h - 8}" text-anchor="middle"'
-        f' class="axis">{_esc(lbl)}</text>'
-        for i, (lbl, _, _) in enumerate(series)
-        if i % lstep == 0 or i == n - 1)
+        f' class="axis">{_esc(points[i][0])}</text>'
+        for i in range(last, -1, -every))
+    cap, rng, adj = ([p[i] for p in points] for i in (1, 2, 3))
+    return (f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Battery health'
+            f' trend" class="linechart {"narrow" if narrow else "wide"}">'
+            + "".join(grid + ticks) + line(cap, GREEN, dot) + line(rng, AMBER, dot)
+            + (line(adj, BLUE, 1.5) if adjusted_name else "")
+            + labels + "</svg>")
+
+
+def _pack_chart(shown: dict) -> str:
+    """The chart of battery_health.summary(), with a range toggle.
+
+    Only the range line falling = the car changed its efficiency guess, not
+    the pack. Both falling together is NOT proof of degradation: the car seems
+    to work range out from the same capacity estimate, and cold lowers both.
+    The adjusted line is what is left without the weather and the shifts that
+    came with software updates.
+    """
+    views, name = shown["views"], shown["adjusted_name"]
+    if not views:
+        return ""
     legend = (
-        f'<div class="legend-row">'
-        f'<span><span class="swatch dot-g"></span>'
-        f'Pack capacity</span>'
-        f'<span><span class="swatch dot-a"></span>'
-        f'Implied full range</span>'
-        + (f'<span class="faint">{_esc(baseline_label)}</span>'
-           if baseline_label else "")
-        + '</div>')
-    return (legend +
-        f'<svg viewBox="0 0 {w} {h}" class="linechart" role="img">'
-        + "".join(grid) + line(cap, GREEN) + line(rng, AMBER)
-        + labels + "</svg>")
+        '<div class="legend-row">'
+        '<span><span class="swatch dot-g"></span>Pack capacity</span>'
+        '<span><span class="swatch dot-a"></span>Implied full range</span>'
+        + (f'<span><span class="swatch dot-b"></span>{_esc(name)}</span>' if name else "")
+        + ('<span class="faint">Dashed: software update</span>'
+           if any(v["marks"] for v in views) else "")
+        + f'<span class="faint">{_esc(shown["baseline"])}</span></div>')
+    # Both sizes are in the page and dashboard.css shows the one that fits.
+    charts = {v["key"]: _pack_svg(v, name) + _pack_svg(v, name, narrow=True)
+              for v in views}
+    if len(charts) == 1:
+        return legend + "".join(charts.values())
+    return ('<div class="seg" id="packseg">' + "".join(
+                f'<button data-n="{k}"'
+                f"{' class=\"on\"' if k == 'All' else ''}>{k}</button>"
+                for k in charts) + '</div>' + legend
+            + "".join(f'<div id="pack{k}"{" hidden" if k != "All" else ""}>'
+                      f'{svg}</div>' for k, svg in charts.items()))
+
+
+def _battery_health_html(health: dict | None) -> str:
+    """The Battery health card: what battery_health.py concluded."""
+    if health is None:
+        return ""
+    shown = battery_health.summary(health)
+    # The static demo has no API to serve the files.
+    export = ("" if os.environ.get("WATTSON_DEMO") else
+              '<p class="note">Export weekly data:'
+              ' <a href="api/battery-health.csv" class="dim14">CSV</a> &middot;'
+              ' <a href="api/battery-health.json" class="dim14">JSON</a></p>')
+    verdict = shown["verdict"]
+    if shown["confidence"]:
+        verdict += f" ({shown['confidence']} confidence)"
+
+    def note(text, css="note"):
+        return f'<p class="{css}">{_esc(text)}</p>' if text else ""
+
+    def figure(label, now, unit, about):
+        if not now:
+            return (f'<div class="stat"><div class="k">{label}</div>'
+                    f'<div class="v">-</div><div class="s">{shown["no_range"]}</div></div>')
+        return (f'<div class="stat"><div class="k">{label}</div>'
+                f'<div class="v">{now["value"]}<small> {unit}</small></div>'
+                f'<div class="s">{now["change"]} ({now["baseline"]})'
+                f'<br>{about}</div></div>')
+
+    def trend(label, rate, css=""):
+        value = (f"{rate['value']}<small>% / year</small>" if rate["value"] else "-")
+        lines = [rate["note"], rate.get("kwh"), rate.get("hint")]
+        return (f'<div class="stat{css}"><div class="k">{label}</div>'
+                f'<div class="v">{value}</div><div class="s">'
+                + "<br>".join(_esc(line) for line in lines if line) + '</div></div>')
+
+    return (
+        '<div class="card" id="battery-health"><h3>Battery health</h3>'
+        '<div class="sub">The car\'s own estimates, not measured wear. Medians'
+        ' of the last 7 days with data.</div>'
+        '<div class="grid2">'
+        + figure("Pack capacity", shown["capacity"], "kWh", "API estimate, not usable")
+        + figure("Implied full range", shown["range"], "mi", "range \u00f7 battery %")
+        + '</div>' + _pack_chart(shown)
+        + note(" ".join(filter(None, (shown["software"], shown["earlier_updates"]))))
+        + note(verdict, "lead")
+        + "".join(map(note, [shown["note"], *shown["shifts"], *shown["details"]]))
+        + '<div class="grid2">'
+        + trend("Temperature-adjusted trend", shown["adjusted"])
+        # The raw trend is the vaguer of the two, so it steps back.
+        + trend("Trend as reported", shown["raw"],
+                " quiet" if shown["adjusted"]["value"] else "")
+        + '</div>'
+        + (note(f"By distance: {shown['per_10k_mi']} per 10,000 miles.")
+           if shown["per_10k_mi"] else "")
+        + note(shown["coverage"]) + export + '</div>')
 
 
 # ---------------------------------------------------------------- HTML
@@ -669,7 +778,7 @@ __TRIPS__
   <p class="note">__TRENDNOTE__</p>
 </div>
 
-__PACKHEALTH__
+__BATTERYHEALTH__
 
 __CHARGING_BOTTOM__
 
@@ -1708,7 +1817,6 @@ def _idle_history(drains: list[dict], snapshots) -> tuple[list[dict], dict | Non
     """
     out = []
     open_park = None
-    from bisect import bisect_left, bisect_right
     all_syncs = sorted({s["cloud_sync_ts"] for s in snapshots
                         if s.get("cloud_sync_ts")})
     for d in drains:
@@ -1765,11 +1873,15 @@ def _idle_history(drains: list[dict], snapshots) -> tuple[list[dict], dict | Non
 
 
 
+_ts = itemgetter("ts")
+
+
 def _sleep_share(snapshots, t1: int, t2: int, hrs: float) -> dict:
     """Share of a parked window the car spent quiet (cloud offline, our best
     deep-sleep proxy) vs online vs unknown. cloud_online is null on polls
-    from before we started storing it."""
-    win = [s for s in snapshots if t1 <= s["ts"] <= t2]
+    from before we started storing it. Snapshots are oldest first."""
+    win = snapshots[bisect_left(snapshots, t1, key=_ts):
+                    bisect_right(snapshots, t2, key=_ts)]
     if not win or not hrs:
         return {"quiet_h": None, "online_h": None, "unknown_h": None}
     nq = sum(1 for s in win if s.get("cloud_online") == 0)
@@ -1896,8 +2008,16 @@ def generate() -> None:
         latest = latest_reading([dict(r) for r in con.execute(
             "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 6")])
         snapshots = drop_glitches([dict(r) for r in con.execute(
-            "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, charger_state"
-            ", cloud_sync_ts FROM snapshots ORDER BY ts")])
+            "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, cloud_sync_ts,"
+            " charger_state FROM snapshots ORDER BY ts")])
+        try:
+            health = battery_health.analyze_db(con, save=True)
+            batteryhealth = _battery_health_html(health)
+        except Exception:
+            # One card must not take the dashboard down with it.
+            traceback.print_exc()
+            health = None
+            batteryhealth = ""
         trips = [dict(r) for r in con.execute(
             "SELECT * FROM trips ORDER BY start_ts DESC LIMIT 60")]
         errands = [dict(r) for r in con.execute(
@@ -2038,117 +2158,6 @@ def generate() -> None:
         batt_charts[n] = (_battery_svg(eod_series[-n:])
                           if eod_series else "")
 
-    # Pack health: pack capacity (the BMS's kWh estimate) vs implied full
-    # range (the car's range estimate / SoC). Both lines are indexed to a
-    # FIXED baseline (first week of data = 100), so every range toggle
-    # answers the same question: degradation since day one. The toggle
-    # only changes the window, never the meaning. Downsampled by range
-    # (daily for 1M, weekly for 6M/1Y, weekly-or-monthly for All) because
-    # pack degradation is a slow trend; fine granularity would only add
-    # noise. Both drifting down together = real degradation; only the
-    # range line falling = the car changed its efficiency guess, not the
-    # pack.
-    from statistics import median, mean
-    cap_by_day, rng_by_day = {}, {}
-    for s in snapshots:
-        d = _day(s["ts"])
-        if s.get("capacity_kwh"):
-            cap_by_day.setdefault(d, []).append(s["capacity_kwh"])
-        if (s.get("range_mi") and s.get("soc") and s["soc"] > 5
-                and s.get("capacity_kwh")):
-            rng_by_day.setdefault(d, []).append(
-                s["range_mi"] / s["soc"] * 100)
-    pack_days = sorted(set(cap_by_day) & set(rng_by_day))
-    pack_daily = [(d, median(cap_by_day[d]), median(rng_by_day[d]))
-                  for d in pack_days]
-    # Fixed baseline: first week of daily medians (or whatever exists yet).
-    base_days = pack_daily[:7]
-    if base_days:
-        base_c = mean(c for _, c, _ in base_days)
-        base_r = mean(r for _, _, r in base_days)
-        n0 = len(base_days)
-        base_lbl = (f"100 = {base_c:.1f} kWh baseline (first week)"
-                    if n0 >= 7 else
-                    f"100 = {base_c:.1f} kWh baseline (first {n0} days)")
-        pack_idx = [(d, 100 * c / base_c, 100 * r / base_r)
-                    for d, c, r in pack_daily]
-    else:
-        base_lbl, pack_idx = "", []
-
-    def _pack_downsample(pts, freq):
-        """Average indexed daily points into weekly ("W") or monthly ("M")
-        buckets. Returns (label, cap, rng), label = bucket's first day."""
-        buckets: dict = {}
-        for d, c, r in pts:
-            dt = datetime.strptime(d, "%Y-%m-%d")
-            key = ((dt.isocalendar()[0], dt.isocalendar()[1]) if freq == "W"
-                   else (dt.year, dt.month))
-            buckets.setdefault(key, []).append((dt, c, r))
-        out = []
-        for key in sorted(buckets):
-            ps = buckets[key]
-            dt0 = min(p[0] for p in ps)
-            lbl = (dt0.strftime("%b '%y") if freq == "M"
-                   else dt0.strftime("%b %d"))
-            out.append((lbl,
-                        sum(p[1] for p in ps) / len(ps),
-                        sum(p[2] for p in ps) / len(ps)))
-        return out
-
-    def _pack_daily_lbl(pts):
-        return [(_ldt_str_fmt(d, "%b %d"), c, r) for d, c, r in pts]
-
-    pack_charts = {}
-    if pack_idx:
-        span_days = (datetime.strptime(pack_idx[-1][0], "%Y-%m-%d")
-                     - datetime.strptime(pack_idx[0][0], "%Y-%m-%d")).days
-        # All downsamples by span: daily while short, weekly up to 2
-        # years, monthly beyond. Fixed ranges always use their own grain.
-        all_freq = ("D" if span_days < 62
-                    else "W" if span_days < 730 else "M")
-        ranges = (("1M", 30, "D"), ("6M", 182, "W"), ("1Y", 365, "W"),
-                  ("All", None, all_freq))
-        for key, trailing, freq in ranges:
-            window = pack_idx[-trailing:] if trailing else pack_idx
-            if freq == "D":
-                series = _pack_daily_lbl(window)
-            else:
-                series = _pack_downsample(window, freq)
-                if len(series) < 2:
-                    # Too little data to bucket; stay daily.
-                    series = _pack_daily_lbl(window)
-            if len(series) < (2 if key == "All" else 7):
-                continue
-            pack_charts[key] = _pack_svg(series, base_lbl)
-    if len(pack_charts) > 1:
-        pack_seg = ('<div class="seg" id="packseg">' + "".join(
-            f'<button data-n="{k}"'
-            f"{' class=\"on\"' if k == 'All' else ''}>{k}</button>"
-            for k in pack_charts) + '</div>')
-        pack_chart = pack_seg + "".join(
-            f'<div id="pack{k}"{" hidden" if k != "All" else ""}>'
-            f'{svg}</div>'
-            for k, svg in pack_charts.items())
-    elif pack_charts:
-        pack_chart = next(iter(pack_charts.values()))
-    else:
-        pack_chart = ""
-    cap_now = latest.get("capacity_kwh")
-    impl_now = (latest["range_mi"] / latest["soc"] * 100
-                if latest.get("range_mi") and latest.get("soc") else None)
-    cap_v = f"{cap_now:.1f}" if cap_now is not None else "-"
-    impl_v = f"{impl_now:.0f}" if impl_now is not None else "-"
-    packhealth = (
-        '<div class="card"><h3>Pack health</h3>'
-        '<div class="grid2">'
-        '<div class="stat"><div class="k">Pack capacity</div>'
-        f'<div class="v">{cap_v}<small> kWh</small></div>'
-        '<div class="s">API estimate, not usable</div></div>'
-        '<div class="stat"><div class="k">Implied full range</div>'
-        f'<div class="v">{impl_v}<small> mi</small></div>'
-        '<div class="s">range \u00f7 battery %</div></div>'
-        '</div>' + pack_chart + '</div>')
-
     # Phantom drain hero: the most recent COMPLETED idle period between
     # drives, measured between fresh cloud-sync anchors. The tile never
     # headlines the still-open park (no end anchor yet); when the car is
@@ -2178,7 +2187,7 @@ def generate() -> None:
     # Phantom drain trend: period-by-period timeline, so "typical" has a
     # visual anchor. A period over 1.6x the median watts (needs 3+
     # measured periods) flags red. Gets the same 1M / 6M / 1Y / All range
-    # control as Pack health: each range recomputes its own average and
+    # control as Battery health: each range recomputes its own average and
     # abnormal flags. 7N and 1M draw a timeline strip (one row, real time
     # on the x-axis, segment length = duration, color = watts); 6M, 1Y
     # and All draw a heat strip (one cell per period, weeks as columns,
@@ -2378,7 +2387,7 @@ def generate() -> None:
         "__BATT30__": batt_charts[30],
         "__TRENDTOGGLE__": trend_toggle,
         "__TRENDRANGES__": trend_bars,
-        "__PACKHEALTH__": packhealth,
+        "__BATTERYHEALTH__": batteryhealth,
         "__TRENDNOTE__": trend_note,
         "__CHARGING_TOP__": charging_top,
         "__CHARGING_BOTTOM__": charging_bottom,
@@ -2393,28 +2402,33 @@ def generate() -> None:
     tmp.write_text(doc)
     os.replace(tmp, REPORT_PATH)      # visitors never see a half-written page
     print(f"report -> {REPORT_PATH}")
-    if not _is_demo:
-        _publish_studio(vehicle_name, vehicle_model)
+    _publish_studio(vehicle_name, vehicle_model, health)
 
 
-def _publish_studio(vehicle_name: str, vehicle_model: str = "") -> None:
-    """Refresh Wattson Studio beside this page. Never breaks the build:
-    Classic stays available even if Studio's export fails."""
+def _publish_studio(vehicle_name: str, vehicle_model: str, health) -> None:
+    """Refresh Wattson Studio from the same analysis as this page, so the two
+    cannot disagree. Never breaks the build: Classic stays available even if
+    Studio's export fails."""
+    target, demo = REPORT_PATH.parent, None
+    if os.environ.get("WATTSON_DEMO"):
+        if target.name != "classic":  # one page on its own, without Studio
+            return
+        # The static demo has Studio as its home page, above classic/.
+        from demo import STUDIO_DEMO as demo
+        target = target.parent
     try:
         import db
         from studio.export import publish
-        publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time(),
-                vehicle_model=vehicle_model)
+        publish(target, db.DB_PATH, vehicle_name, time.time(), demo=demo,
+                vehicle_model=vehicle_model, health=health)
     except Exception as exc:
+        if demo:
+            raise
         print(f"studio export failed: {exc}")
 
 
 def _ldt_str(day: str) -> str:
     return datetime.strptime(day, "%Y-%m-%d").strftime("%b %d")
-
-
-def _ldt_str_fmt(day: str, fmt: str) -> str:
-    return datetime.strptime(day, "%Y-%m-%d").strftime(fmt)
 
 
 if __name__ == "__main__":

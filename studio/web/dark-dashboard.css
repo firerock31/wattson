@@ -74,6 +74,12 @@
   & .energy .segments button[aria-pressed="true"] { background: #cfe0cf; color: #142019; }
   & .segments button { color: var(--muted); }
   & .chart text { fill: var(--muted); }
+  & .health {
+    --health-capacity: #6fd39c;
+    --health-range: #f0a050;
+    --health-adjusted: #6fb7f2;
+    --health-mark: #74827a;
+  }
   & .chart .line { stroke: #6fd39c; }
   & .chart-fill stop { stop-color: #6fd39c; }
   & .chart-point { fill: #8fe2b3; }
@@ -183,6 +189,12 @@
   }
 
   & .chart-gridline { stroke: var(--stroke); }
+  & .health {
+    --health-capacity: #84cf9c;
+    --health-range: #f0a157;
+    --health-adjusted: #86bff0;
+    --health-mark: #8b979a;
+  }
   & .chart-fill stop { stop-color: #4f8a94; }
   & .chart [data-cursor] line { stroke: #8fa3a6; }
   & .route-map { background: #22404a; }

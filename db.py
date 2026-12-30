@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS snapshots(
     odometer REAL,
     cloud_online INTEGER,
     cloud_sync_ts INTEGER,
-    drive_mode TEXT
+    drive_mode TEXT,
+    sw_version TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_snap_ts ON snapshots(ts);
 
@@ -118,7 +119,8 @@ CREATE TABLE IF NOT EXISTS places(
 );
 
 -- Ambient temperature cache for trips (Open-Meteo, hourly): one row per
--- (local day, hour, ~11 km cell). Filled on demand by weather.temp_for_trip.
+-- (local day, hour, ~11 km cell). Filled on demand by weather.temp_for_trip
+-- and, for days without a drive, by weather.fill_days.
 CREATE TABLE IF NOT EXISTS weather_cache(
     day TEXT NOT NULL,
     hour INTEGER NOT NULL,
@@ -126,6 +128,21 @@ CREATE TABLE IF NOT EXISTS weather_cache(
     lon_r REAL NOT NULL,
     temp_f REAL,
     PRIMARY KEY (day, hour, lat_r, lon_r)
+);
+
+-- Battery health's figures for each finished day, so a publish or export
+-- need not read every snapshot again (battery_health.load_days). Only a
+-- cache: safe to empty, together with the battery_days row in meta. `stamp`
+-- changes when temperatures arrive late for that day.
+CREATE TABLE IF NOT EXISTS battery_days(
+    day TEXT PRIMARY KEY,
+    capacity REAL,
+    range REAL,
+    temp_f REAL,
+    odo_mi REAL,
+    n INTEGER,
+    sw TEXT,
+    stamp TEXT
 );
 
 -- Manually entered charging prices, kept apart from the derived charges
@@ -186,10 +203,19 @@ def init():
         if "speed" not in snap_cols:
             con.execute("ALTER TABLE snapshots ADD COLUMN speed REAL")
         for col in ("cloud_online INTEGER", "cloud_sync_ts INTEGER",
-                    "drive_mode TEXT"):
+                    "drive_mode TEXT", "sw_version TEXT"):
             name = col.split()[0]
             if name not in snap_cols:
                 con.execute(f"ALTER TABLE snapshots ADD COLUMN {col}")
+        # Keeps "the last known version" cheap for a car that reports none.
+        con.execute("CREATE INDEX IF NOT EXISTS idx_snap_sw ON snapshots(ts)"
+                    " WHERE sw_version IS NOT NULL")
+        # battery_days follows new readings by id, so it cannot see an old one
+        # being corrected or removed. Dropping its marker starts it over.
+        for change in ("UPDATE", "DELETE"):
+            con.execute(f"CREATE TRIGGER IF NOT EXISTS battery_days_{change.lower()}"
+                        f" AFTER {change} ON snapshots BEGIN"
+                        " DELETE FROM meta WHERE key = 'battery_days'; END")
         trip_cols = {r["name"] for r in
                      con.execute("PRAGMA table_info(trips)").fetchall()}
         if "bracketed" not in trip_cols:
@@ -224,6 +250,20 @@ def init():
             con.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES"
                 " ('charge_prices_backfill', '1')")
+
+
+def get_meta(key: str) -> str | None:
+    if not DB_PATH.exists():
+        return None  # connecting would create an empty database
+    with connect() as con:
+        row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+
+def set_meta(key: str, value: str) -> None:
+    with connect() as con:
+        con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)",
+                    (key, value))
 
 
 def save_vehicle_model(model) -> bool:
@@ -367,14 +407,14 @@ def insert_snapshot(s: dict) -> None:
             """INSERT INTO snapshots
                (ts, soc, capacity_kwh, range_mi, charger_state, charge_port,
                 power_kw, power_state, gear, lat, lon, speed, geo_label, odometer,
-                cloud_online, cloud_sync_ts, drive_mode)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                cloud_online, cloud_sync_ts, drive_mode, sw_version)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (s["ts"], s.get("soc"), s.get("capacity_kwh"), s.get("range_mi"),
              s.get("charger_state"), s.get("charge_port"), s.get("power_kw"),
              s.get("power_state"), s.get("gear"),
              s.get("lat"), s.get("lon"), s.get("speed"), s.get("geo_label"),
              s.get("odometer"), s.get("cloud_online"), s.get("cloud_sync_ts"),
-             s.get("drive_mode")),
+             s.get("drive_mode"), s.get("sw_version")),
         )
 
 

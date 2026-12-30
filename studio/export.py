@@ -36,7 +36,7 @@ GLITCH_MARGIN_S = 30 * 60
 def empty_state():
     return dict(mode="live", snapshot={}, tires={}, tire_ts=None, flags={},
                 series=[], trips=[], charges=[], drain=None, route=None,
-                efficiency=None, maps={}, errands=[])
+                efficiency=None, maps={}, errands=[], battery_health=None)
 
 
 def map_days(trips, tz, since=None):
@@ -105,12 +105,13 @@ def gas_prices(fallback):
         return lambda day: fallback
 
 
-def read_tracker(path, now):
+def read_tracker(path, now, health=None):
     """Read Studio's data in one consistent, read-only transaction.
 
     Returns (state, day_paths). Optional columns read as null, so older
     Wattson databases still load.
     """
+    import battery_health
     from config import LOCAL_TZ
     from readings import drop_glitches, latest_reading
     from report import (CHARGE_TARGET_PCT, GAS_COMPARISON_KIND, GAS_COMPARISON_MPG, GAS_PRICE_FALLBACK,
@@ -209,6 +210,9 @@ def read_tracker(path, now):
             state["efficiency"] = db.execute(
                 "SELECT SUM(miles) / NULLIF(SUM(kwh_used), 0) FROM trips "
                 "WHERE miles IS NOT NULL AND kwh_used > 0").fetchone()[0]
+        # Classic's analysis, not a second run: that could see other data and
+        # reach another verdict.
+        state["battery_health"] = battery_health.summary(health)
     state["timezone"] = LOCAL_TZ.key
     return state, day_paths
 
@@ -267,12 +271,16 @@ def write_maps(target, day_paths, today):
         atomic_write(image, parts[0])
 
 
-def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None):
+def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None,
+            health=None):
     """Write Studio into the dashboard folder `target`.
 
     vehicle_model ("R2", "R1T" or "R1S") opens Studio on the matching 3D
     model; it defaults to config.VEHICLE_MODEL (the setting, else the model
     saved when linking). The picker is visual only.
+
+    health is the battery_health analysis Classic shows, or None for no
+    Battery health section.
 
     demo, when given, is a dict of extra demo-only fields (sample places,
     the example charging session); it also switches Studio into demo mode,
@@ -281,7 +289,7 @@ def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None):
     from config import LOCAL_TZ, VEHICLE_MODEL, model_id
 
     target = Path(target)
-    state, day_paths = read_tracker(db_path, now)
+    state, day_paths = read_tracker(db_path, now, health)
     state["vehicle_name"] = vehicle_name
     model = model_id(vehicle_model) or VEHICLE_MODEL
     if model:

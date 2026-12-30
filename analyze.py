@@ -13,6 +13,7 @@ Drains: long parked gaps (sleep) with measurable SoC loss.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime
 
@@ -408,8 +409,9 @@ def _drains_from_trips(snaps: list[dict], trips: list[dict],
             spans.append((t0, trips[i + 1]["start_ts"], False))
         elif currently_parked:
             spans.append((t0, snaps[-1]["ts"], True))
+    times = [s["ts"] for s in snaps]
     for t0, t1, is_open in spans:
-        span_snaps = [s for s in snaps if t0 <= s["ts"] <= t1]
+        span_snaps = snaps[bisect_left(times, t0):bisect_right(times, t1)]
         _drain_span(t0, t1, span_snaps, fresh, fresh_first, is_open, drains)
 
 
@@ -692,7 +694,6 @@ def _detect_climate_segments(merged, snaps):
     as climate. Treat the label as "sustained high parked drain",
     not proof the HVAC was on.
     """
-    from bisect import bisect_left, bisect_right
 
     soc_pts = sorted((s["ts"], s["soc"]) for s in snaps
                      if s.get("soc") is not None)

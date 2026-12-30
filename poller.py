@@ -19,6 +19,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -190,6 +191,7 @@ def main() -> None:
                 "last_odo": snap.get("odometer"),
                 "trips": len(trips), "drains": len(drains),
                 "last_soc": snap.get("soc")})
+    _fill_weather()
     print(f"ok soc={snap.get('soc')} power={snap.get('power_state')} "
           f"trips={len(trips)} drains={len(drains)} charges={len(charges)} "
           f"errand_days={len(errands)}")
@@ -328,6 +330,7 @@ def burst_main(minutes: float = 48, interval: float = 120,
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     last_cd_until = [0.0]
+    weather_worker = None
 
     while next_at < deadline:
         wait = next_at - time.time()
@@ -367,6 +370,9 @@ def burst_main(minutes: float = 48, interval: float = 120,
             # the burst end. Failures here must never kill the poll loop.
             try:
                 _derive_and_report()
+                if not dry_run and (weather_worker is None or not weather_worker.is_alive()):
+                    weather_worker = threading.Thread(target=_fill_weather, daemon=True)
+                    weather_worker.start()
             except Exception:
                 traceback.print_exc()
         except NeedsReauth:
@@ -417,6 +423,17 @@ def burst_main(minutes: float = 48, interval: float = 120,
             traceback.print_exc()
 
 
+def _fill_weather():
+    """Backfill parked days after publishing, off the burst polling thread."""
+    try:
+        import weather
+        from db import connect
+        with connect() as con:
+            weather.fill_days(con)
+    except Exception:
+        traceback.print_exc()
+
+
 def _derive_and_report():
     """Run analyze.derive() + report.generate().
 
@@ -449,6 +466,7 @@ def derive_only() -> None:
     """Refresh derived tables and rebuild the dashboard without polling."""
     init()
     _require_home()
+    _fill_weather()
     trips, drains, charges, errands = _derive_and_report()
     print(f"derive-only ok trips={len(trips)} drains={len(drains)} "
           f"charges={len(charges)} errand_days={len(errands)}", flush=True)

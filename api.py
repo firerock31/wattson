@@ -19,7 +19,8 @@ import sqlite3
 import math
 import time
 
-from config import DB_PATH, PUBLIC_ORIGIN, USABLE_KWH
+import battery_health
+from config import DB_PATH, PUBLIC_ORIGIN, USABLE_KWH, VEHICLE_MODEL
 from readings import latest_reading
 from db import (apply_charge_price, charge_price_info,
                 reassign_charge_price)
@@ -232,6 +233,29 @@ def export_charges():
     response = Response(output.getvalue(), mimetype="text/csv")
     response.headers["Content-Disposition"] = (
         'attachment; filename="wattson-charges.csv"')
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/battery-health.<any(csv, json):kind>")
+def export_battery_health(kind):
+    """Weekly capacity data without anything that identifies the car."""
+    if not auth.authorized(request.headers.get("Authorization"),
+                           request.cookies.get(SESSION_COOKIE)):
+        return "", 401
+    try:
+        data = battery_health.export_from_db(DB_PATH, VEHICLE_MODEL)
+    except sqlite3.Error:
+        app.logger.exception("Battery health export failed")
+        return _err_page("Battery history is unavailable. Please try again.",
+                         503)
+    if kind == "csv":
+        response = Response(battery_health.export_csv(data),
+                            mimetype="text/csv")
+    else:
+        response = jsonify(data)
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="wattson-battery-health.{kind}"')
     response.headers["Cache-Control"] = "no-store"
     return response
 

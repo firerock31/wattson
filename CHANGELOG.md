@@ -6,7 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- Battery health, a Classic card that replaces Pack health and tracks the car's capacity estimate,
+  not measured wear. It compares the last seven days with readings to the
+  first seven, estimates how the trend relates to outside temperature,
+  and gives a verdict with a confidence level. It needs about 90 days and
+  some change of season; until then it says so. Studio shows the same
+  figures, chart and verdict in its energy panel, and `python battery_health.py` prints the report. See
+  [docs/battery-health-spec.md](docs/battery-health-spec.md) for the method
+  and its limits.
+- A battery export for comparing cars between owners: weekly
+  capacity, implied range, outside temperature and mileage, all rounded,
+  with no VIN, name, location or time of day. Download it from either dashboard,
+  `/api/battery-health.csv` or `/api/battery-health.json`, or run
+  `python battery_health.py --export csv`. Wattson never sends it anywhere.
+- The car's software version is recorded with every poll, if the car reports
+  it. Battery health marks updates on its chart. When the capacity estimate
+  jumps with an update, it says so and leaves the jump out of the trend: that
+  may be a recalibration, not wear. The export has the version for each week.
+  Versions from before this release are not known.
+- `WATTSON_WEATHER_DAILY_REQUESTS` limits weather lookups per day (default
+  100), and `WATTSON_PARKED_DAY_WEATHER=0` turns them off for days without a
+  drive.
+
 ### Changed
+- Outside temperature is now also looked up for days without a drive, a few
+  days per poll until your history is filled in. As for trips, Open-Meteo
+  receives the date and a location rounded to about 11 km. Temperatures
+  older than about three months, which used to be unavailable, now come from
+  its archive.
+- After a failed weather lookup, Wattson waits an hour, then longer each time,
+  up to a day. Restarting it no longer starts over.
+- Building the dashboard is much faster with years of history.
 - Every link, request and redirect the dashboards make is now relative, so
   Wattson also works behind a proxy that serves it under a path, such as
   `https://example.com/wattson/`. This prepares for a Home Assistant

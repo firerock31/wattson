@@ -34,7 +34,7 @@ function prefersReducedMotion() {
   return !!(window.matchMedia &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
-/* Segmented range controls (battery 7/14/30d, pack health and overnight
+/* Segmented range controls (battery 7/14/30d, battery health and overnight
    trend 1M/6M/1Y/All): one helper, each button shows its own panel. */
 function segToggle(segId, prefix) {
   var seg = document.getElementById(segId);

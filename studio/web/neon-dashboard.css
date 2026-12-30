@@ -189,6 +189,12 @@
   & :is(.battery-readout > span, .chart-caption, .empty) { color: var(--muted); }
   & .energy .chart-caption { border-color: var(--stroke); }
   & .chart text { fill: var(--muted); }
+  & .health {
+    --health-capacity: #7dffb0;
+    --health-range: #ffa05a;
+    --health-adjusted: #5de1ff;
+    --health-mark: #5b8597;
+  }
   & .chart-gridline { stroke: var(--stroke); }
   & .chart-fill stop { stop-color: #48ccec; }
   & .chart-fill stop:first-child { stop-opacity: 0.25; }
@@ -244,7 +250,7 @@
   }
   & :is(.model-menu, .paint-menu, .style-menu) { border-color: var(--neon-frame); box-shadow: 0 10px 24px #0009; }
   & .segments button { color: var(--muted); }
-  & :is(.energy .segments button[aria-pressed="true"], .energy-switch button[aria-pressed="true"],
+  & :is(.energy .segments button[aria-pressed="true"], .health .segments button[aria-pressed="true"], .energy-switch button[aria-pressed="true"],
       .view-tools .model-options button[aria-checked="true"], .view-tools .paint-colours button[aria-checked="true"], .view-tools .style-options button[aria-checked="true"], .menu-switch input:checked + span,
       .activity-calendar-grid button[aria-pressed="true"], .wheel-cell[aria-pressed="true"], .place.selected) {
     color: var(--accent);
