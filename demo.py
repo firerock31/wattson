@@ -113,7 +113,15 @@ HOME_BELOW = 66.0  # plug in overnight when the evening level is under this
 RATED_RANGE_MI = 336.0
 MI_PER_PCT = 3.36
 START_SOC = 65.4
-START_ODO_MI = 938.0
+START_ODO_MI = 6480.0
+
+# Battery health needs months of readings and a change of season, far more
+# than the drives on show. So the demo also gets parked readings and outside
+# temperatures from before the first drive, which only Battery health uses.
+BATTERY_HISTORY_DAYS = 365  # a full year, so any build date works
+HISTORY_MI_PER_DAY = 17.0
+# (days before now, version) of the fictional software updates, oldest first.
+SOFTWARE_UPDATES = [(500, "3.2.0"), (150, "3.4.0"), (45, "3.6.0")]
 
 
 def haversine_mi(a, b):
@@ -154,11 +162,83 @@ def planned_miles(days):
     return total
 
 
+def outside_temp(ts):
+    """Fictional outside temperature in F: cool in January, warm in July."""
+    dt = datetime.fromtimestamp(ts, tz=TZ)
+    season = -math.cos(2 * math.pi * (dt.timetuple().tm_yday - 20) / 365)
+    daily = math.sin(math.pi * (dt.hour - 9) / 12)
+    wobble = random.Random(dt.toordinal()).uniform(-3, 3)
+    return 63 + 11 * season + 6 * daily + wobble
+
+
+def weather_key(snap):
+    """(day, hour, rounded lat, rounded lon), as weather_cache stores it."""
+    dt = datetime.fromtimestamp(snap["ts"], tz=TZ)
+    return dt.strftime("%Y-%m-%d"), dt.hour, round(snap["lat"], 1), round(snap["lon"], 1)
+
+
+def capacity_kwh(ts, now_ts):
+    """The car's capacity estimate: a little lower when it is cold, with
+    very slight wear (about half a percent a year)."""
+    years = (ts - now_ts) / (365 * 86400)
+    day = datetime.fromtimestamp(ts, tz=TZ).toordinal()
+    noise = random.Random(day * 7).uniform(-0.12, 0.12)
+    # The pack follows the average of the last few days, not the hour.
+    temp = sum(outside_temp(ts - d * 86400) for d in range(5)) / 5
+    return 91.4 - 0.45 * years - 0.09 * max(0.0, 70 - temp) + noise
+
+
+def software_version(ts, now_ts):
+    version = SOFTWARE_UPDATES[0][1]
+    for days_ago, name in SOFTWARE_UPDATES:
+        if ts >= now_ts - days_ago * 86400:
+            version = name
+    return version
+
+
+def battery_history(first_ts, first_odo_m, now_ts):
+    """Parked readings at home, two a day, for the months before first_ts."""
+    snaps = []
+    for d in range(BATTERY_HISTORY_DAYS, 0, -1):
+        for hours in (0, 9):
+            ts = int(first_ts - d * 86400 + hours * 3600)
+            soc = 58 + (d * 11 + hours) % 30
+            capacity = capacity_kwh(ts, now_ts)
+            snaps.append({
+                "ts": ts, "soc": float(soc),
+                "capacity_kwh": round(capacity, 2),
+                "range_mi": round(soc / 100 * RATED_RANGE_MI * capacity / 91.4, 1),
+                "charger_state": None, "charge_port": None, "power_kw": None,
+                "power_state": None, "gear": "P",
+                "lat": round(PLACES["home"][1], 5),
+                "lon": round(PLACES["home"][2], 5),
+                "speed": None, "geo_label": "Home",
+                "odometer": round(first_odo_m - d * HISTORY_MI_PER_DAY * 1609.344, 1),
+                "cloud_online": 1, "cloud_sync_ts": ts,
+                "drive_mode": "everyday",
+                "sw_version": software_version(ts, now_ts),
+            })
+    return snaps
+
+
+def insert_snapshots(con, snaps):
+    con.executemany(
+        """INSERT INTO snapshots (ts, soc, capacity_kwh, range_mi,
+           charger_state, charge_port, power_kw, power_state, gear,
+           lat, lon, speed, geo_label, odometer, cloud_online,
+           cloud_sync_ts, drive_mode, sw_version)
+           VALUES (:ts, :soc, :capacity_kwh, :range_mi, :charger_state,
+           :charge_port, :power_kw, :power_state, :gear, :lat, :lon,
+           :speed, :geo_label, :odometer, :cloud_online, :cloud_sync_ts,
+           :drive_mode, :sw_version)""", snaps)
+
+
 class Sim:
     """Generates synthetic snapshots, tracking SoC/odometer/time."""
 
-    def __init__(self, start_ts):
+    def __init__(self, start_ts, now_ts):
         self.ts = start_ts
+        self.now_ts = now_ts
         self.soc = START_SOC
         self.odo_m = START_ODO_MI * 1609.344
         self.lat, self.lon = PLACES["home"][1], PLACES["home"][2]
@@ -171,8 +251,7 @@ class Sim:
         self.drive_mode = "everyday"
 
     def cap_kwh(self):
-        # Slight pack degradation over the demo window (for the trend chart)
-        return 91.5 - self.day_index * 0.015
+        return capacity_kwh(self.ts, self.now_ts)
 
     def emit(self, gear, speed=None, charger_state=None, power_kw=None,
              geo_label=None, cloud_online=1):
@@ -180,7 +259,8 @@ class Sim:
             "ts": int(self.ts),
             "soc": round(self.soc, 2),
             "capacity_kwh": round(self.cap_kwh(), 2),
-            "range_mi": round(self.soc / 100 * RATED_RANGE_MI, 1),
+            "range_mi": round(self.soc / 100 * RATED_RANGE_MI
+                              * self.cap_kwh() / 91.4, 1),
             "charger_state": charger_state,
             "charge_port": None,
             "power_kw": power_kw,
@@ -194,6 +274,7 @@ class Sim:
             "cloud_online": cloud_online,
             "cloud_sync_ts": int(self.ts),
             "drive_mode": self.drive_mode,
+            "sw_version": software_version(self.ts, self.now_ts),
         })
 
     def label(self):
@@ -360,7 +441,7 @@ def build(start_day, days, now):
     # simulated night the car stays parked at home until now, so the
     # battery chart runs right up to the latest reading.
     sim = Sim(datetime(start_day.year, start_day.month, start_day.day, 7, 0,
-                       tzinfo=TZ).timestamp())
+                       tzinfo=TZ).timestamp(), now.timestamp())
     sim.emit(gear="P", geo_label="Home", cloud_online=0)
 
     total_kwh_home = 0.0
@@ -438,16 +519,15 @@ def main():
     from db import connect, init
     init()
     with connect() as con:
+        insert_snapshots(con, sim.snaps)
+        # Fictional weather for every reading, so no lookup is needed.
+        history = battery_history(sim.snaps[0]["ts"], sim.snaps[0]["odometer"],
+                                  now.timestamp())
         con.executemany(
-            """INSERT INTO snapshots (ts, soc, capacity_kwh, range_mi,
-               charger_state, charge_port, power_kw, power_state, gear,
-               lat, lon, speed, geo_label, odometer, cloud_online,
-               cloud_sync_ts, drive_mode)
-               VALUES (:ts, :soc, :capacity_kwh, :range_mi, :charger_state,
-               :charge_port, :power_kw, :power_state, :gear, :lat, :lon,
-               :speed, :geo_label, :odometer, :cloud_online, :cloud_sync_ts,
-               :drive_mode)""",
-            sim.snaps)
+            "INSERT OR IGNORE INTO weather_cache (day, hour, lat_r, lon_r, temp_f)"
+            " VALUES (?,?,?,?,?)",
+            [(*key, round(outside_temp(ts), 1)) for key, ts in
+             {weather_key(s): s["ts"] for s in history + sim.snaps}.items()])
     print(f"inserted {len(sim.snaps)} snapshots")
 
     from analyze import derive
@@ -495,6 +575,10 @@ def main():
             reading_ts = (int(now.timestamp()) - 180 if day is None
                           else first_ts + day * 86400 + 3600)
             _tires.store_and_evaluate(con, payload, now=reading_ts)
+
+    # After derive(), so these months add no parked days to the activity list.
+    with connect() as con:
+        insert_snapshots(con, history)
 
     # Writes Wattson Studio too, from the same analysis.
     from report import generate
