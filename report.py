@@ -12,7 +12,7 @@ icons.
 Data semantics:
 - Trip durations marked ~ are poll-bracketed upper bounds, not drive time.
 - Energy math uses Rivian's rated 87.9 kWh usable capacity (the API's
-  batteryCapacity=91.4 is stored raw for the pack-health trend only).
+  batteryCapacity=91.4 is stored raw for the battery health trend only).
   Validated against the car's own trip meter; a ~4% over-read
   vs the car remains unexplained.
 - Averages always state their sample size.
@@ -26,10 +26,14 @@ import json
 import math
 import os
 import time
+import traceback
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta
+from operator import itemgetter
 from pathlib import Path
 
+import battery_health
 from analyze import activity_segments
 from config import (HOME_LAT, HOME_LON,
                     ODOMETER_METERS_PER_UNIT,
@@ -43,6 +47,7 @@ from dashboard_auth import token_from_env
 
 GREEN = "#7ed321"
 AMBER = "#f5a623"
+BLUE = "#5ac8fa"
 RED = "#ff5a52"
 
 CHARGE_TARGET_PCT = 90.0  # daily charge limit (100 for trips)
@@ -505,18 +510,23 @@ def _timeline_strip(periods: list[dict], bad: set) -> str:
     return (f'<svg viewBox="0 0 {w} {h}" class="timeline" role="img">'
             + "".join(parts) + "</svg>")
 
+# Room right of a chart's last point for the half of its label past it.
+CHART_RIGHT = 24
+
+
 def _battery_svg(series: list[tuple[str, float]]) -> str:
     """End-of-day SoC line chart. series: (day_label, soc)."""
     w, h = 600, 200
     top, bot = 18, 34
+    right = w - CHART_RIGHT
     lo, hi = 0, 100
-    def X(i): return 34 + (w - 52) * (i / max(len(series) - 1, 1))
+    def X(i): return 34 + (right - 34) * (i / max(len(series) - 1, 1))
     def Y(v): return top + (h - top - bot) * (1 - (v - lo) / (hi - lo))
     grid = []
     for gv in (25, 50, 75):
         y = Y(gv)
         grid.append(
-            f'<line x1="34" y1="{y:.1f}" x2="{w - 18}" y2="{y:.1f}"'
+            f'<line x1="34" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"'
             f' class="grid"/>'
             f'<text x="28" y="{y + 4:.1f}" text-anchor="end"'
             f' class="axis">{gv}%</text>')
@@ -536,66 +546,165 @@ def _battery_svg(series: list[tuple[str, float]]) -> str:
         f' stroke-linecap="round"/>' + dots + "</svg>")
 
 
-def _pack_svg(series: list[tuple[str, float, float]],
-              baseline_label: str = "") -> str:
-    """Dual indexed trend: pack capacity vs implied full range, each = 100
-    at the fixed baseline (first week of data). series: (label, cap_idx,
-    range_idx).
+def _pack_svg(view: dict, adjusted_name: str | None, narrow: bool = False) -> str:
+    """One view from battery_health.chart_views(): capacity against implied
+    range, both 100 at the first week, with the adjusted capacity on top.
 
-    The y-axis is anchored at 100 on top and extends only downward (floor
-    90 unless the data dips lower): for a degradation chart the only
-    direction that matters is down, so headroom above 100 would waste
-    space and exaggerate BMS noise. The top extends only if a reading
-    ever lands above 100 (BMS recalibration)."""
-    w, h = 600, 210
-    top, bot = 18, 30
-    vals = [v for _, c, r in series for v in (c, r)]
-    lo = min(90.0, math.floor(min(vals) - 1.0))
-    hi = 100.0 if max(vals) <= 100.0 else math.ceil(max(vals) + 0.5)
-    def X(i): return 40 + (w - 58) * (i / max(len(series) - 1, 1))
+    narrow is drawn for a phone, where the wide one would shrink until its
+    labels are unreadable.
+    """
+    points, marks = view["points"], view["marks"]
+    lo, hi = view["low"], view["high"]
+    w, h = (330, 230) if narrow else (600, 230)
+    top, bot, left = 18, 30, 34
+    right = w - CHART_RIGHT
+    spacing = (right - left) / max(len(points) - 1, 1)
+    def X(i): return left + spacing * i
     def Y(v): return top + (h - top - bot) * (1 - (v - lo) / (hi - lo))
     step = 2 if (hi - lo) <= 12 else 5
     grid = []
-    gv = math.ceil(lo / step) * step
-    while gv <= hi:
+    for gv in range(math.ceil(lo / step) * step, hi + 1, step):
         y = Y(gv)
         grid.append(
-            f'<line x1="40" y1="{y:.1f}" x2="{w - 18}" y2="{y:.1f}"'
+            f'<line x1="{left}" y1="{y:.1f}" x2="{right}" y2="{y:.1f}"'
             f' class="grid"/>'
-            f'<text x="34" y="{y + 4:.1f}" text-anchor="end"'
-            f' class="axis">{gv:g}</text>')
-        gv += step
-    def line(idxs, color):
-        pts = " ".join(f"{X(i):.1f},{Y(v):.1f}"
-                       for i, v in enumerate(idxs))
-        dots = "".join(
-            f'<circle cx="{X(i):.1f}" cy="{Y(v):.1f}" r="4.5"'
-            f' fill="{color}"/>' for i, v in enumerate(idxs))
-        return (f'<polyline points="{pts}" fill="none" stroke="{color}"'
-                f' stroke-width="3" stroke-linejoin="round"'
-                f' stroke-linecap="round"/>' + dots)
-    cap = [c for _, c, _ in series]
-    rng = [r for _, _, r in series]
-    n = len(series)
-    lstep = max(1, math.ceil(n / 6))  # ~6 x labels no matter the span
+            f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end"'
+            f' class="axis">{gv}</text>')
+    dot = max(1.5, min(4.5, spacing * 0.3))
+    def line(values, color, r):
+        runs = [[]]  # a gap where a value is unknown
+        for i, v in enumerate(values):
+            if v is None:
+                runs.append([])
+            else:
+                runs[-1].append((X(i), Y(v)))
+        return "".join(
+            f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in run)}"'
+            f' fill="none" stroke="{color}"'
+            f' stroke-width="{min(3, dot + 0.5):.1f}" stroke-linejoin="round"'
+            f' stroke-linecap="round"/>'
+            + "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r:.1f}"'
+                      f' fill="{color}"/>' for x, y in run)
+            for run in runs if run)
+    ticks, label_from = [], 0.0
+    for at, version, day in marks:
+        x = X(at)
+        # Rough width of the label, centred but kept inside the chart. One
+        # that would run into the last is left to the tooltip and the list.
+        half = 3.2 * len(version)
+        mid = min(max(x, half), w - half)
+        shown = mid - half >= label_from
+        if shown:
+            label_from = mid + half + 5
+        ticks.append(
+            f'<g><title>Software {_esc(version)}, {_esc(day)}</title>'
+            f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{h - bot}"'
+            ' class="markhit"/>'
+            f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{h - bot}"'
+            ' class="mark"/></g>'
+            + (f'<text x="{mid:.1f}" y="11" text-anchor="middle"'
+               f' class="axis">{_esc(version)}</text>' if shown else ""))
+    # Evenly spaced labels, counted back from the last point so it has one.
+    last = len(points) - 1
+    every = math.ceil(max(last, 1) / (4 if narrow else 6))
     labels = "".join(
         f'<text x="{X(i):.1f}" y="{h - 8}" text-anchor="middle"'
-        f' class="axis">{_esc(lbl)}</text>'
-        for i, (lbl, _, _) in enumerate(series)
-        if i % lstep == 0 or i == n - 1)
+        f' class="axis">{_esc(points[i][0])}</text>'
+        for i in range(last, -1, -every))
+    cap, rng, adj = ([p[i] for p in points] for i in (1, 2, 3))
+    return (f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Battery health'
+            f' trend" class="linechart {"narrow" if narrow else "wide"}">'
+            + "".join(grid + ticks) + line(cap, GREEN, dot) + line(rng, AMBER, dot)
+            + (line(adj, BLUE, 1.5) if adjusted_name else "")
+            + labels + "</svg>")
+
+
+def _pack_chart(shown: dict) -> str:
+    """The chart of battery_health.summary(), with a range toggle.
+
+    Only the range line falling = the car changed its efficiency guess, not
+    the pack. Both falling together is NOT proof of degradation: the car seems
+    to work range out from the same capacity estimate, and cold lowers both.
+    The adjusted line is what is left without the weather and the shifts that
+    came with software updates.
+    """
+    views, name = shown["views"], shown["adjusted_name"]
+    if not views:
+        return ""
     legend = (
-        f'<div class="legend-row">'
-        f'<span><span class="swatch dot-g"></span>'
-        f'Pack capacity</span>'
-        f'<span><span class="swatch dot-a"></span>'
-        f'Implied full range</span>'
-        + (f'<span class="faint">{_esc(baseline_label)}</span>'
-           if baseline_label else "")
-        + '</div>')
-    return (legend +
-        f'<svg viewBox="0 0 {w} {h}" class="linechart" role="img">'
-        + "".join(grid) + line(cap, GREEN) + line(rng, AMBER)
-        + labels + "</svg>")
+        '<div class="legend-row">'
+        '<span><span class="swatch dot-g"></span>Pack capacity</span>'
+        '<span><span class="swatch dot-a"></span>Implied full range</span>'
+        + (f'<span><span class="swatch dot-b"></span>{_esc(name)}</span>' if name else "")
+        + ('<span class="faint">Dashed: software update</span>'
+           if any(v["marks"] for v in views) else "")
+        + f'<span class="faint">{_esc(shown["baseline"])}</span></div>')
+    # Both sizes are in the page and dashboard.css shows the one that fits.
+    charts = {v["key"]: _pack_svg(v, name) + _pack_svg(v, name, narrow=True)
+              for v in views}
+    if len(charts) == 1:
+        return legend + "".join(charts.values())
+    return ('<div class="seg" id="packseg">' + "".join(
+                f'<button data-n="{k}"'
+                f"{' class=\"on\"' if k == 'All' else ''}>{k}</button>"
+                for k in charts) + '</div>' + legend
+            + "".join(f'<div id="pack{k}"{" hidden" if k != "All" else ""}>'
+                      f'{svg}</div>' for k, svg in charts.items()))
+
+
+def _battery_health_html(health: dict | None) -> str:
+    """The Battery health card: what battery_health.py concluded."""
+    if health is None:
+        return ""
+    shown = battery_health.summary(health)
+    # The static demo has no API to serve the files.
+    export = ("" if os.environ.get("WATTSON_DEMO") else
+              '<p class="note">Export weekly data:'
+              ' <a href="api/battery-health.csv" class="dim14">CSV</a> &middot;'
+              ' <a href="api/battery-health.json" class="dim14">JSON</a></p>')
+    verdict = shown["verdict"]
+    if shown["confidence"]:
+        verdict += f" ({shown['confidence']} confidence)"
+
+    def note(text, css="note"):
+        return f'<p class="{css}">{_esc(text)}</p>' if text else ""
+
+    def figure(label, now, unit, about):
+        if not now:
+            return (f'<div class="stat"><div class="k">{label}</div>'
+                    f'<div class="v">-</div><div class="s">{shown["no_range"]}</div></div>')
+        return (f'<div class="stat"><div class="k">{label}</div>'
+                f'<div class="v">{now["value"]}<small> {unit}</small></div>'
+                f'<div class="s">{now["change"]} ({now["baseline"]})'
+                f'<br>{about}</div></div>')
+
+    def trend(label, rate, css=""):
+        value = (f"{rate['value']}<small>% / year</small>" if rate["value"] else "-")
+        lines = [rate["note"], rate.get("kwh"), rate.get("hint")]
+        return (f'<div class="stat{css}"><div class="k">{label}</div>'
+                f'<div class="v">{value}</div><div class="s">'
+                + "<br>".join(_esc(line) for line in lines if line) + '</div></div>')
+
+    return (
+        '<div class="card" id="battery-health"><h3>Battery health</h3>'
+        '<div class="sub">The car\'s own estimates, not measured wear. Medians'
+        ' of the last 7 days with data.</div>'
+        '<div class="grid2">'
+        + figure("Pack capacity", shown["capacity"], "kWh", "API estimate, not usable")
+        + figure("Implied full range", shown["range"], "mi", "range \u00f7 battery %")
+        + '</div>' + _pack_chart(shown)
+        + note(" ".join(filter(None, (shown["software"], shown["earlier_updates"]))))
+        + note(verdict, "lead")
+        + "".join(map(note, [shown["note"], *shown["shifts"], *shown["details"]]))
+        + '<div class="grid2">'
+        + trend("Temperature-adjusted trend", shown["adjusted"])
+        # The raw trend is the vaguer of the two, so it steps back.
+        + trend("Trend as reported", shown["raw"],
+                " quiet" if shown["adjusted"]["value"] else "")
+        + '</div>'
+        + (note(f"By distance: {shown['per_10k_mi']} per 10,000 miles.")
+           if shown["per_10k_mi"] else "")
+        + note(shown["coverage"]) + export + '</div>')
 
 
 # ---------------------------------------------------------------- HTML
@@ -669,7 +778,7 @@ __TRIPS__
   <p class="note">__TRENDNOTE__</p>
 </div>
 
-__PACKHEALTH__
+__BATTERYHEALTH__
 
 __CHARGING_BOTTOM__
 
@@ -681,7 +790,7 @@ bracket, between polls.</p>
 </div>
 </div>
 <button id="toTop" aria-label="Back to top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-<form id="costform" method="POST" action="/api/charge-cost-form" class="offscreen"><input type="hidden" name="charge_id" id="form_charge_id"><input type="hidden" name="cost_per_kwh" id="form_cost_per_kwh"><input type="hidden" name="start_ts" id="form_start_ts"></form><div id="costmodal" class="modal-overlay hidden"><div class="cost-card"><h3 class="m0012">Public charging cost</h3><p class="sub m0012">Enter what you paid per kWh:</p><form onsubmit="saveCost();return false;" class="m0"><input id="costinput" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.48" class="field"><div class="btn-row"><button type="submit" id="costsave" class="btn-primary">Save</button><button type="button" onclick="closeCostModal()" class="btn-ghost">Cancel</button></div><div class="mt12 centered"><a class="cost-action tiny-dim" href="#" onclick="clearCost();return false;">clear entered cost</a></div></form></div></div><div id="navmodal" role="dialog" aria-modal="true" aria-label="Send destination" class="nav-overlay hidden">
+<form id="costform" method="POST" action="api/charge-cost-form" class="offscreen"><input type="hidden" name="charge_id" id="form_charge_id"><input type="hidden" name="cost_per_kwh" id="form_cost_per_kwh"><input type="hidden" name="start_ts" id="form_start_ts"></form><div id="costmodal" class="modal-overlay hidden"><div class="cost-card"><h3 class="m0012">Public charging cost</h3><p class="sub m0012">Enter what you paid per kWh:</p><form onsubmit="saveCost();return false;" class="m0"><input id="costinput" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.48" class="field"><div class="btn-row"><button type="submit" id="costsave" class="btn-primary">Save</button><button type="button" onclick="closeCostModal()" class="btn-ghost">Cancel</button></div><div class="mt12 centered"><a class="cost-action tiny-dim" href="#" onclick="clearCost();return false;">clear entered cost</a></div></form></div></div><div id="navmodal" role="dialog" aria-modal="true" aria-label="Send destination" class="nav-overlay hidden">
 <div class="nav-card">
 <div class="row-between">
 <h3 class="m0">Send destination</h3>
@@ -942,8 +1051,7 @@ def _day_map_html(day: str, dtrips: list[dict]) -> str:
             url = ("data:image/jpeg;base64,"
                    + _b64.b64encode(jpeg_bytes).decode())
         else:
-            _mp = "maps/" if demo else "/maps/"
-            url = f"{_mp}day-{day}.jpg"
+            url = f"maps/day-{day}.jpg"
             maps_dir = REPORT_PATH.parent / "maps"
             maps_dir.mkdir(parents=True, exist_ok=True)
             png_path = maps_dir / f"day-{day}.jpg"
@@ -1366,7 +1474,7 @@ def _point_map_html(lat: float | None, lon: float | None,
         import base64 as _b64
         src = "data:image/jpeg;base64," + _b64.b64encode(jpeg_bytes).decode()
     else:
-        src = f"/maps/{name}.jpg"
+        src = f"maps/{name}.jpg"
     return (
         f'<div class="chargemap"><img src="{src}" '
         f'alt="Charging location: {_esc(label)}" loading="lazy" '
@@ -1491,7 +1599,7 @@ def _charges_html(charges: list[dict], live: dict | None = None,
         rows = "".join(_charge_row_html(c, scale, open_=False, eff=eff)
                        for c in hist)
         export = ("" if os.environ.get("WATTSON_DEMO") else
-                  '<a href="/api/charges.csv" '
+                  '<a href="api/charges.csv" '
                   'class="dim14">Export CSV</a>')
         parts.append(
             f'<div class="card"><h3 class="row"><span>Charging log</span>'
@@ -1546,7 +1654,7 @@ def _orphan_note_html(charges, orphans, ambiguous) -> str:
                 '<button type="submit" name="action" value="move" '
                 'class="btn-primary">Move price</button>')
         form = (
-            '<form method="POST" action="/api/charge-price-reassign" '
+            '<form method="POST" action="api/charge-price-reassign" '
             'class="m0">'
             f'<select name="orphan_start_ts">{orphan_opts}</select>'
             + move_bit +
@@ -1709,7 +1817,6 @@ def _idle_history(drains: list[dict], snapshots) -> tuple[list[dict], dict | Non
     """
     out = []
     open_park = None
-    from bisect import bisect_left, bisect_right
     all_syncs = sorted({s["cloud_sync_ts"] for s in snapshots
                         if s.get("cloud_sync_ts")})
     for d in drains:
@@ -1766,11 +1873,15 @@ def _idle_history(drains: list[dict], snapshots) -> tuple[list[dict], dict | Non
 
 
 
+_ts = itemgetter("ts")
+
+
 def _sleep_share(snapshots, t1: int, t2: int, hrs: float) -> dict:
     """Share of a parked window the car spent quiet (cloud offline, our best
     deep-sleep proxy) vs online vs unknown. cloud_online is null on polls
-    from before we started storing it."""
-    win = [s for s in snapshots if t1 <= s["ts"] <= t2]
+    from before we started storing it. Snapshots are oldest first."""
+    win = snapshots[bisect_left(snapshots, t1, key=_ts):
+                    bisect_right(snapshots, t2, key=_ts)]
     if not win or not hrs:
         return {"quiet_h": None, "online_h": None, "unknown_h": None}
     nq = sum(1 for s in win if s.get("cloud_online") == 0)
@@ -1842,7 +1953,7 @@ def _styles_markup() -> str:
     page."""
     if os.environ.get("WATTSON_DEMO"):
         return "<style>\n" + _asset_text("dashboard.css") + "</style>"
-    return '<link rel="stylesheet" href="/dashboard.css">'
+    return '<link rel="stylesheet" href="dashboard.css">'
 
 
 def _scripts_markup() -> str:
@@ -1855,7 +1966,7 @@ def _scripts_markup() -> str:
         # explanatory notes instead of calling the API.
         return ("<script>\nwindow.WATTSON_DEMO = true;\n"
                 + _asset_text("dashboard.js") + "</script>")
-    return '<script src="/dashboard.js"></script>'
+    return '<script src="dashboard.js"></script>'
 
 
 def generate() -> None:
@@ -1897,8 +2008,16 @@ def generate() -> None:
         latest = latest_reading([dict(r) for r in con.execute(
             "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 6")])
         snapshots = drop_glitches([dict(r) for r in con.execute(
-            "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, charger_state"
-            ", cloud_sync_ts FROM snapshots ORDER BY ts")])
+            "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, cloud_sync_ts,"
+            " charger_state FROM snapshots ORDER BY ts")])
+        try:
+            health = battery_health.analyze_db(con, save=True)
+            batteryhealth = _battery_health_html(health)
+        except Exception:
+            # One card must not take the dashboard down with it.
+            traceback.print_exc()
+            health = None
+            batteryhealth = ""
         trips = [dict(r) for r in con.execute(
             "SELECT * FROM trips ORDER BY start_ts DESC LIMIT 60")]
         errands = [dict(r) for r in con.execute(
@@ -2039,117 +2158,6 @@ def generate() -> None:
         batt_charts[n] = (_battery_svg(eod_series[-n:])
                           if eod_series else "")
 
-    # Pack health: pack capacity (the BMS's kWh estimate) vs implied full
-    # range (the car's range estimate / SoC). Both lines are indexed to a
-    # FIXED baseline (first week of data = 100), so every range toggle
-    # answers the same question: degradation since day one. The toggle
-    # only changes the window, never the meaning. Downsampled by range
-    # (daily for 1M, weekly for 6M/1Y, weekly-or-monthly for All) because
-    # pack degradation is a slow trend; fine granularity would only add
-    # noise. Both drifting down together = real degradation; only the
-    # range line falling = the car changed its efficiency guess, not the
-    # pack.
-    from statistics import median, mean
-    cap_by_day, rng_by_day = {}, {}
-    for s in snapshots:
-        d = _day(s["ts"])
-        if s.get("capacity_kwh"):
-            cap_by_day.setdefault(d, []).append(s["capacity_kwh"])
-        if (s.get("range_mi") and s.get("soc") and s["soc"] > 5
-                and s.get("capacity_kwh")):
-            rng_by_day.setdefault(d, []).append(
-                s["range_mi"] / s["soc"] * 100)
-    pack_days = sorted(set(cap_by_day) & set(rng_by_day))
-    pack_daily = [(d, median(cap_by_day[d]), median(rng_by_day[d]))
-                  for d in pack_days]
-    # Fixed baseline: first week of daily medians (or whatever exists yet).
-    base_days = pack_daily[:7]
-    if base_days:
-        base_c = mean(c for _, c, _ in base_days)
-        base_r = mean(r for _, _, r in base_days)
-        n0 = len(base_days)
-        base_lbl = (f"100 = {base_c:.1f} kWh baseline (first week)"
-                    if n0 >= 7 else
-                    f"100 = {base_c:.1f} kWh baseline (first {n0} days)")
-        pack_idx = [(d, 100 * c / base_c, 100 * r / base_r)
-                    for d, c, r in pack_daily]
-    else:
-        base_lbl, pack_idx = "", []
-
-    def _pack_downsample(pts, freq):
-        """Average indexed daily points into weekly ("W") or monthly ("M")
-        buckets. Returns (label, cap, rng), label = bucket's first day."""
-        buckets: dict = {}
-        for d, c, r in pts:
-            dt = datetime.strptime(d, "%Y-%m-%d")
-            key = ((dt.isocalendar()[0], dt.isocalendar()[1]) if freq == "W"
-                   else (dt.year, dt.month))
-            buckets.setdefault(key, []).append((dt, c, r))
-        out = []
-        for key in sorted(buckets):
-            ps = buckets[key]
-            dt0 = min(p[0] for p in ps)
-            lbl = (dt0.strftime("%b '%y") if freq == "M"
-                   else dt0.strftime("%b %d"))
-            out.append((lbl,
-                        sum(p[1] for p in ps) / len(ps),
-                        sum(p[2] for p in ps) / len(ps)))
-        return out
-
-    def _pack_daily_lbl(pts):
-        return [(_ldt_str_fmt(d, "%b %d"), c, r) for d, c, r in pts]
-
-    pack_charts = {}
-    if pack_idx:
-        span_days = (datetime.strptime(pack_idx[-1][0], "%Y-%m-%d")
-                     - datetime.strptime(pack_idx[0][0], "%Y-%m-%d")).days
-        # All downsamples by span: daily while short, weekly up to 2
-        # years, monthly beyond. Fixed ranges always use their own grain.
-        all_freq = ("D" if span_days < 62
-                    else "W" if span_days < 730 else "M")
-        ranges = (("1M", 30, "D"), ("6M", 182, "W"), ("1Y", 365, "W"),
-                  ("All", None, all_freq))
-        for key, trailing, freq in ranges:
-            window = pack_idx[-trailing:] if trailing else pack_idx
-            if freq == "D":
-                series = _pack_daily_lbl(window)
-            else:
-                series = _pack_downsample(window, freq)
-                if len(series) < 2:
-                    # Too little data to bucket; stay daily.
-                    series = _pack_daily_lbl(window)
-            if len(series) < (2 if key == "All" else 7):
-                continue
-            pack_charts[key] = _pack_svg(series, base_lbl)
-    if len(pack_charts) > 1:
-        pack_seg = ('<div class="seg" id="packseg">' + "".join(
-            f'<button data-n="{k}"'
-            f"{' class=\"on\"' if k == 'All' else ''}>{k}</button>"
-            for k in pack_charts) + '</div>')
-        pack_chart = pack_seg + "".join(
-            f'<div id="pack{k}"{" hidden" if k != "All" else ""}>'
-            f'{svg}</div>'
-            for k, svg in pack_charts.items())
-    elif pack_charts:
-        pack_chart = next(iter(pack_charts.values()))
-    else:
-        pack_chart = ""
-    cap_now = latest.get("capacity_kwh")
-    impl_now = (latest["range_mi"] / latest["soc"] * 100
-                if latest.get("range_mi") and latest.get("soc") else None)
-    cap_v = f"{cap_now:.1f}" if cap_now is not None else "-"
-    impl_v = f"{impl_now:.0f}" if impl_now is not None else "-"
-    packhealth = (
-        '<div class="card"><h3>Pack health</h3>'
-        '<div class="grid2">'
-        '<div class="stat"><div class="k">Pack capacity</div>'
-        f'<div class="v">{cap_v}<small> kWh</small></div>'
-        '<div class="s">API estimate, not usable</div></div>'
-        '<div class="stat"><div class="k">Implied full range</div>'
-        f'<div class="v">{impl_v}<small> mi</small></div>'
-        '<div class="s">range \u00f7 battery %</div></div>'
-        '</div>' + pack_chart + '</div>')
-
     # Phantom drain hero: the most recent COMPLETED idle period between
     # drives, measured between fresh cloud-sync anchors. The tile never
     # headlines the still-open park (no end anchor yet); when the car is
@@ -2179,7 +2187,7 @@ def generate() -> None:
     # Phantom drain trend: period-by-period timeline, so "typical" has a
     # visual anchor. A period over 1.6x the median watts (needs 3+
     # measured periods) flags red. Gets the same 1M / 6M / 1Y / All range
-    # control as Pack health: each range recomputes its own average and
+    # control as Battery health: each range recomputes its own average and
     # abnormal flags. 7N and 1M draw a timeline strip (one row, real time
     # on the x-axis, segment length = duration, color = watts); 6M, 1Y
     # and All draw a heat strip (one cell per period, weeks as columns,
@@ -2332,8 +2340,8 @@ def generate() -> None:
         '<link rel="icon" href="data:image/x-icon;base64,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AOwAAAD/AAAA/wAAANIAAAAVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVAAAA0gAAAP8AAAD/AAAA7gAAADYAAABRAAAA+QAAAG4AAABtAAAA+QAAAFIAAAA1AAAA7QAAAP8AAAD/AAAA0gAAABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFQAAANIAAAD/AAAA/wAAAPEAAAA/AAAARwAAAF0AAABdAAAASQAAAD4AAADxAAAA/wAAAP8AAADTAAAAFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABUAAADSAAAA/wAAAP8AAAD2AAAATgAAAAAAAAAAAAAATgAAAPYAAAD/AAAA/wAAANMAAAAVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVAAAA0gAAAP8AAAD/AAAA/AAAAJUAAACVAAAA/AAAAP8AAAD/AAAA0gAAABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFAAAAM4AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADOAAAAFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAADFAAAA/wAAAP8AAAD/AAAA/wAAAMYAAAARAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAAAAlwAAAPQAAAD0AAAAmAAAAAoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoAAAAIAAAAEAAAAABACAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALwAAALgAAAD4AAAA9wAAALgAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFAAAAD1AAAA/wAAAP8AAAD/AAAA/wAAAPYAAABRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABiAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPwAAABjAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbgAAAP4AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP4AAABvAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHcAAAD/AAAA/wAAAP8AAAD/AAAA9wAAAJoAAACaAAAA9wAAAP8AAAD/AAAA/wAAAP8AAAB5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AAAA/wAAAP8AAAD/AAAA/wAAAOgAAAA1AAAAAAAAAAAAAAA1AAAA5wAAAP8AAAD/AAAA/wAAAP8AAAB/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhAAAAP8AAAD/AAAA/wAAAP8AAADbAAAAIgAAABUAAAASAAAAEgAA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AGMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFEAAAD2AAAA/wAAAP8AAAD/AAAA/wAAAPYAAABSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAC4AAAA+AAAAPkAAAC5AAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACgAAAAwAAAAYAAAAAEAIAAAAAAAACQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsAAAB5AAAA1QAAAPsAAAD6AAAA1QAAAHkAAAALAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJwAAANgAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADZAAAAJwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3AAAA7AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA7AAAADgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIAAADyAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPMAAABDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASQAAAPYAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD2AAAASgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABNAAAA+AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+AAAAE4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFEAAAD5AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPUAAAD1AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPoAAABTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUwAAAPoAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADzAAAAYAAAAAUAAAAFAAAAYAAAAPMAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD6AAAAVQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABUAAAA+gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAOcAAAAxAAAAAAAAAAAAAAAAAAAAAAAAADEAAADmAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFQAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA2wAAACIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhAAAA2gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPoAAABVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVAAAAPoAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADRAAAAGAAAAAAAAAAYAAAAkQAAAAAAAAAAAAAAkQAAABgAAAAAAAAAFwAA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AAAAAABCAAAA9gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAANEAAAARAAAAAAAAAB8AAADjAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAqAAAAAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAApwAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAOQAAAAgAAAAAAAAABEAAADQAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA9gAAAEMAAADMAAAA5AAAAOQAAADkAAAA5AAAAOQAAADhAAAAvQAAABcAAAAAAAAABAAAAM8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAACsAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAKsAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADRAAAABAAAAAAAAAAWAAAAvQAAAOEAAADkAAAA5AAAAOQAAADkAAAA5AAAAM0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPQAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAOUAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAADjAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAOIAAAAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUAAADgAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAQQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADJAAAA4wAAAOMAAADkAAAA4wAAAOMAAADgAAAAvAAAABYAAAAAAAAABAAAANUAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAACmAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAKUAAAD/AAAA/wAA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AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABVAAAA+wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAMgAAAASAAAAAAAAACMAAADfAAAA3QAAAAAAAAAAAAAA2QAAAOEAAAAmAAAAAAAAABEAAADGAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVQAAAPsAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADRAAAAGAAAAAAAAAAbAAAAmAAAAAAAAAAAAAAAmgAAAB4AAAAAAAAAFwAAANAAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD7AAAAVgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA2wAAACIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhAAAA2gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPsAAABWAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABWAAAA+wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAOYAAAAxAAAAAAAAAAAAAAAAAAAAAAAAADAAAADmAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVQAAAPoAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADzAAAAXgAAAAUAAAAFAAAAXQAAAPMAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD7AAAAVgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFQAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPUAAAD0AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPoAAABVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABPAAAA+AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+QAAAFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASgAAAPYAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD2AAAASwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIAAADzAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPMAAABDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4AAAA7AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA7QAAADgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAAAANkAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADaAAAAKQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsAAAB6AAAA1gAAAPwAAAD8AAAA1gAAAHoAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAoAAAAQAAAAIAAAAABACAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA7AAAAowAAAOUAAAD8AAAA+gAAAOQAAACiAAAAOwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4AAAClAAAA/gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP4AAACoAAAADgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4AAADSAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAANMAAAAeAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACoAAADjAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA5AAAACsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADUAAADrAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADsAAAANgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwAAADwAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPEAAAA+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEMAAAD0AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA9QAAAEUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEgAAAD2AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD3AAAASQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE0AAAD3AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPgAAABPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFAAAAD5AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA8wAAAIIAAAA4AAAAOAAAAIIAAADzAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+QAAAFIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFMAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA3AAAACkAAAAAAAAAAAAAAAAAAAAAAAAAKgAAANsAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD6AAAAVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAyQAAABYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVAAAAyAAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPoAAABWAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFYAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAtwAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsAAAC1AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFcAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAApwAAAAYAAAAAAAAAAAAAACkAAAAuAAAAAAAAAAAAAAAuAAAAKgAAAAAAAAAAAAAABQAAAKQAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD7AAAAWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFgAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAlwAAAAIAAAAAAAAAAAAAADsAAADuAAAAeQAAAAAAAAAAAAAAdgAAAO4AAAA8AAAAAAAAAAAAAAACAAAAlgAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPsAAABaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFkAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAiQAAAAEAAAAAAAAAAAAAAEYAAAD0AAAA/wAAAHsAAAAAAAAAAAAAAHcAAAD/AAAA9AAAAEgAAAAAAAAAAAAAAAEAAACIAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFkAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAfQAAAAAAAAAAAAAAAAAAAFAAAAD4AAAA/wAAAP8AAAB8AAAAAAAAAAAAAAB4AAAA/wAAAP8AAAD4AAAAUgAAAAAAAAAAAAAAAAAAAHsAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD8AAAAWwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFoAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD+AAAAdAAAAAAAAAAAAAAAAAAAAFoAAAD6AAAA/wAAAP8AAAD/AAAAewAAAAAAAAAAAAAAeQAAAP8AAAD/AAAA/wAAAPsAAABcAAAAAAAAAAAAAAAAAAAAcwAAAP4AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPwAAABcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFkAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD+AAAAbAAAAAAAAAAAAAAAAAAAAGAAAAD8AAAA/wAAAP8AAAD/AAAA/wAAAHsAAAAAAAAAAAAAAHoAAAD/AAAA/wAAAP8AAAD/AAAA/AAAAGIAAAAAAAAAAAAAAAAAAABrAAAA/QAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFkAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAZgAAAAAAAAAAAAAAAAAAAGcAAAD9AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAB6AAAAAAAAAAAAAAB6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAagAAAAAAAAAAAAAAAAAAAGUAAAD9AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD8AAAAWwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFgAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAYwAAAAAAAAAAAAAAAAAAAG0AAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAegAAAAAAAAAAAAAAegAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP4AAABvAAAAAAAAAAAAAAAAAAAAYgAAAP0AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPsAAABaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFgAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAYgAAAAAAAAAAAAAAAAAAAHAAAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAHkAAAAAAAAAAAAAAHgAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/gAAAHEAAAAAAAAAAAAAAAAAAABgAAAA/QAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFcAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAYgAAAAAAAAAAAAAAAAAAAHIAAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAB1AAAAAAAAAAAAAABvAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD+AAAAcgAAAAAAAAAAAAAAAAAAAGEAAAD9AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD7AAAAWQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFcAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAZAAAAAAAAAAAAAAAAAAAAHIAAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADqAAAAIAAAAAAAAAAAAAAAHwAAAOkAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP4AAABzAAAAAAAAAAAAAAAAAAAAYwAAAP0AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPsAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD+AAAAaQAAAAAAAAAAAAAAAAAAAHAAAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADlAAAALAAAAAAAAAAAAAAAAAAAAAAAAAAqAAAA5AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/gAAAHAAAAAAAAAAAAAAAAAAAABoAAAA/gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFMAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAcwAAAAAAAAAAAAAAAAAAAGsAAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADdAAAAIgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAADcAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD+AAAAbAAAAAAAAAAAAAAAAAAAAHEAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD7AAAAVQAAAAAAAAAAAAAAAAAAAFAAAAD5AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAfgAAAAAAAAAAAAAAAAAAAGEAAAD+AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADWAAAAGwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGgAAANUAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP4AAABjAAAAAAAAAAAAAAAAAAAAfQAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPoAAABRAAAAAAAAAEwAAAD4AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAjAAAAAAAAAAAAAAAAAAAAFAAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADTAAAAFwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWAAAA0gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFQAAAAAAAAAAAAAAAAAAACLAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+QAAAE0AAADoAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD5AAAAiwAAAAEAAAAAAAAAAAAAACYAAAD0AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADWAAAAFgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABYAAADVAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD2AAAAJwAAAAAAAAAAAAAAAQAAAIoAAAD4AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADqAAAAAgAAAAcAAAAJAAAACQAAAAkAAAAJAAAACQAAAAgAAAAGAAAAAQAAAAAAAAAAAAAAAAAAAAAAAACTAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADwAAAAHwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHwAAAPAAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAJcAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAYAAAAIAAAACQAAAAkAAAAJAAAACQAAAAkAAAAHAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAugAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAvwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC5AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAC9AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAABgAAAAgAAAAIAAAACAAAAAgAAAAIAAAABwAAAAQAAAABAAAAAAAAAAAAAAAAAAAAAAAAAJgAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAO0AAAAaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXAAAA7AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAmQAAAAAAAAAAAAAAAAAAAAAAAAABAAAABAAAAAcAAAAIAAAACAAAAAgAAAAIAAAACAAAAAYAAAABAAAA5QAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA9wAAAIoAAAABAAAAAAAAAAAAAAAqAAAA+AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA0AAAABIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASAAAAzwAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+AAAAC0AAAAAAAAAAAAAAAEAAACJAAAA9wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA5gAAAEwAAAD5AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAiwAAAAAAAAAAAAAAAAAAAFsAAAD9AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADNAAAAEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASAAAAzAAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/QAAAFwAAAAAAAAAAAAAAAAAAACKAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+QAAAE0AAAAAAAAAUQAAAPoAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAB+AAAAAAAAAAAAAAAAAAAAawAAAP4AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAANAAAAAVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVAAAAzwAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/gAAAG0AAAAAAAAAAAAAAAAAAAB7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+gAAAFMAAAAAAAAAAAAAAAAAAABVAAAA+wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAHIAAAAAAAAAAAAAAAAAAAB1AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA1QAAABwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbAAAA1QAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAHUAAAAAAAAAAAAAAAAAAABvAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFcAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD+AAAAZwAAAAAAAAAAAAAAAAAAAH0AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADeAAAAJAAAAAAAAAAAAAAAAAAAAAAAAAAkAAAA3gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAHsAAAAAAAAAAAAAAAAAAABmAAAA/gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWQAAAPsAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP0AAABhAAAAAAAAAAAAAAAAAAAAgAAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAOUAAAAeAAAAAAAAAAAAAAAaAAAA5AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAH4AAAAAAAAAAAAAAAAAAABhAAAA/QAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABaAAAA+wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAF0AAAAAAAAAAAAAAAAAAACAAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAbQAAAAAAAAAAAAAAbgAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAH4AAAAAAAAAAAAAAAAAAABfAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFsAAAD8AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD8AAAAXQAAAAAAAAAAAAAAAAAAAH4AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAHYAAAAAAAAAAAAAAHgAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAH0AAAAAAAAAAAAAAAAAAABeAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWwAAAPwAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAPwAAABfAAAAAAAAAAAAAAAAAAAAeQAAAP4AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAB5AAAAAAAAAAAAAAB6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/gAAAHkAAAAAAAAAAAAAAAAAAABfAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAF0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABbAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAGIAAAAAAAAAAAAAAAAAAABzAAAA/gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAegAAAAAAAAAAAAAAegAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/gAAAHQAAAAAAAAAAAAAAAAAAABiAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAF0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFsAAAD8AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD9AAAAaAAAAAAAAAAAAAAAAAAAAG0AAAD+AAAA/wAAAP8AAAD/AAAA/wAAAHsAAAAAAAAAAAAAAHoAAAD/AAAA/wAAAP8AAAD/AAAA/gAAAG8AAAAAAAAAAAAAAAAAAABnAAAA/QAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWwAAAPwAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP4AAAByAAAAAAAAAAAAAAAAAAAAZAAAAPwAAAD/AAAA/wAAAP8AAAB7AAAAAAAAAAAAAAB5AAAA/wAAAP8AAAD/AAAA/QAAAGcAAAAAAAAAAAAAAAAAAABwAAAA/gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABbAAAA/AAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAHsAAAAAAAAAAAAAAAAAAABcAAAA+wAAAP8AAAD/AAAAfAAAAAAAAAAAAAAAeAAAAP8AAAD/AAAA/AAAAF8AAAAAAAAAAAAAAAAAAAB5AAAA/gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFoAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAiAAAAAEAAAAAAAAAAAAAAFAAAAD4AAAA/wAAAHwAAAAAAAAAAAAAAHcAAAD/AAAA+QAAAFQAAAAAAAAAAAAAAAEAAACGAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/AAAAFsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWQAAAPsAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAACXAAAAAgAAAAAAAAAAAAAAQwAAAPIAAAB7AAAAAAAAAAAAAAB2AAAA9AAAAEgAAAAAAAAAAAAAAAIAAACUAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABYAAAA+wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAKYAAAAGAAAAAAAAAAAAAAAvAAAAMwAAAAAAAAAAAAAANAAAADMAAAAAAAAAAAAAAAUAAACkAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFcAAAD7AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAtgAAAAsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsAAAC1AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVgAAAPoAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAADIAAAAFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABUAAADHAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABVAAAA+gAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAANsAAAAoAAAAAAAAAAAAAAAAAAAAAAAAACgAAADaAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+wAAAFYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFMAAAD6AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA8gAAAH8AAAA3AAAANwAAAH8AAADxAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+gAAAFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUQAAAPgAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA+QAAAFIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABKAAAA9wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA9wAAAEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEQAAAD0AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA9QAAAEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPQAAAPAAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA8QAAAD4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1AAAA6wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA7AAAADYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACsAAADkAAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA5QAAACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHwAAANQAAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA1QAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPAAAAqAAAAP8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/AAAAqQAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8AAAAowAAAOcAAAD9AAAA/QAAAOcAAACkAAAAPQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==">'
         '<link rel="apple-touch-icon" href="data:image/png;base64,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">'
         if os.environ.get("WATTSON_DEMO") else
-        '<link rel="icon" href="/favicon.ico?v=4" type="image/x-icon">'
-        '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=4">'),
+        '<link rel="icon" href="favicon.ico?v=4" type="image/x-icon">'
+        '<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=4">'),
         "__DEMOBANNER__": ('<div class="demobanner">Demo data: fictional '
                            'vehicle, fictional drives</div>'
                            if os.environ.get("WATTSON_DEMO") else ""),
@@ -2379,7 +2387,7 @@ def generate() -> None:
         "__BATT30__": batt_charts[30],
         "__TRENDTOGGLE__": trend_toggle,
         "__TRENDRANGES__": trend_bars,
-        "__PACKHEALTH__": packhealth,
+        "__BATTERYHEALTH__": batteryhealth,
         "__TRENDNOTE__": trend_note,
         "__CHARGING_TOP__": charging_top,
         "__CHARGING_BOTTOM__": charging_bottom,
@@ -2394,28 +2402,33 @@ def generate() -> None:
     tmp.write_text(doc)
     os.replace(tmp, REPORT_PATH)      # visitors never see a half-written page
     print(f"report -> {REPORT_PATH}")
-    if not _is_demo:
-        _publish_studio(vehicle_name, vehicle_model)
+    _publish_studio(vehicle_name, vehicle_model, health)
 
 
-def _publish_studio(vehicle_name: str, vehicle_model: str = "") -> None:
-    """Refresh Wattson Studio beside this page. Never breaks the build:
-    Classic stays available even if Studio's export fails."""
+def _publish_studio(vehicle_name: str, vehicle_model: str, health) -> None:
+    """Refresh Wattson Studio from the same analysis as this page, so the two
+    cannot disagree. Never breaks the build: Classic stays available even if
+    Studio's export fails."""
+    target, demo = REPORT_PATH.parent, None
+    if os.environ.get("WATTSON_DEMO"):
+        if target.name != "classic":  # one page on its own, without Studio
+            return
+        # The static demo has Studio as its home page, above classic/.
+        from demo import STUDIO_DEMO as demo
+        target = target.parent
     try:
         import db
         from studio.export import publish
-        publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time(),
-                vehicle_model=vehicle_model)
+        publish(target, db.DB_PATH, vehicle_name, time.time(), demo=demo,
+                vehicle_model=vehicle_model, health=health)
     except Exception as exc:
+        if demo:
+            raise
         print(f"studio export failed: {exc}")
 
 
 def _ldt_str(day: str) -> str:
     return datetime.strptime(day, "%Y-%m-%d").strftime("%b %d")
-
-
-def _ldt_str_fmt(day: str, fmt: str) -> str:
-    return datetime.strptime(day, "%Y-%m-%d").strftime(fmt)
 
 
 if __name__ == "__main__":

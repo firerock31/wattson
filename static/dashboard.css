@@ -66,8 +66,8 @@ h2.sec{font-size:32px;font-weight:750;letter-spacing:-0.8px;margin:38px 0 14px}
 .card h3.row{display:flex;justify-content:space-between;align-items:center;
   gap:10px}
 .card .sub{color:var(--dim);font-size:14px;margin-bottom:14px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
-.grid4{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}
+.grid4{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}
 .grid4 .stat{min-height:172px}
 .chlive{display:flex;gap:18px;align-items:center;margin-top:6px}
 .chlive-main{flex:1 1 0;min-width:0}
@@ -83,6 +83,20 @@ h2.sec{font-size:32px;font-weight:750;letter-spacing:-0.8px;margin:38px 0 14px}
 .stat .v small{font-size:18px;font-weight:600;color:var(--dim)}
 .stat .s{font-size:13px;color:var(--dim);margin-top:8px}
 .drain-k{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.stat.quiet .v{font-size:22px;letter-spacing:-.4px;color:var(--dim)}
+.stat.quiet .v small{font-size:14px}
+.stat.quiet .s{color:var(--faint)}
+/* Tiles inside a card share its background, so they need no padding of their
+   own; on a phone that room goes to the figures. */
+@media(max-width:560px){
+  .grid2,.grid4{gap:12px}
+  .grid4 .stat{padding:16px}
+  .card .grid2 .stat{padding:8px 0}
+  .stat .v{font-size:32px}
+  .tire4{gap:6px 10px}
+  .tire4 .tc{font-size:18px}
+  .tire4 .tc i{font-size:12px;margin-right:5px}
+}
 .useg{display:inline-flex;background:var(--card2);border-radius:999px;padding:2px;gap:2px;flex:none}
 .useg button{border:0;background:transparent;color:var(--dim);font-size:11px;
   font-weight:700;padding:4px 10px;border-radius:999px;cursor:pointer}
@@ -100,7 +114,14 @@ h2.sec{font-size:32px;font-weight:750;letter-spacing:-0.8px;margin:38px 0 14px}
 .bar-val{fill:var(--dim);font-size:12px;font-weight:600}
 .bar-sub{fill:var(--faint);font-size:11px}
 .linechart{width:100%;display:block}
+.linechart.narrow{display:none}
+@media(max-width:560px){
+  .linechart.wide{display:none}
+  .linechart.narrow{display:block}
+}
 .grid{stroke:#2b2b2e;stroke-width:1}
+.mark{stroke:var(--faint);stroke-width:1.5;stroke-dasharray:3 3}
+.markhit{stroke:transparent;stroke-width:12}
 .axis{fill:var(--faint);font-size:12px}
 .seg{display:flex;gap:8px;margin:12px 0 14px}
 .seg button{flex:1;border:0;border-radius:14px;padding:11px 0;font-size:15px;
@@ -143,7 +164,7 @@ details.aday summary .dim{font-weight:400;font-size:14px}
 .tag{display:inline-block;font-size:12px;font-weight:600;color:var(--amber);
   border:1px solid #4a3a1c;border-radius:999px;padding:2px 9px;margin-left:8px;
   vertical-align:1px}
-.trip-stats{display:flex;gap:16px;margin-top:8px;color:var(--dim);font-size:14px}
+.trip-stats{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px;color:var(--dim);font-size:14px}
 .trip-stats b{color:var(--text);font-weight:700}
 .cost-action{display:inline-flex;align-items:center;justify-content:center;
   min-width:44px;min-height:44px;padding:6px 8px}
@@ -177,6 +198,7 @@ table.drain tr:last-child td,table.ctab tr:last-child td{border-bottom:0}
 .warn{color:var(--red);font-weight:700}
 .foot{margin-top:34px;color:var(--faint);font-size:13px;line-height:1.7}
 .foot p{margin:8px 0}
+.lead{font-size:17px;font-weight:650;margin:16px 0 0}
 .note{font-size:13px;color:var(--faint);margin-top:10px;line-height:1.6}
 #toTop{position:fixed;right:20px;bottom:calc(20px + env(safe-area-inset-bottom));z-index:50;width:46px;height:46px;border-radius:50%;border:1px solid var(--track);background:var(--card2);color:var(--text);cursor:pointer;display:flex;align-items:center;justify-content:center;opacity:0;visibility:hidden;transform:translateY(10px);transition:opacity .25s ease,transform .25s ease,visibility .25s}
 #toTop.show{opacity:1;visibility:visible;transform:translateY(0)}
@@ -249,6 +271,7 @@ table.drain tr:last-child td,table.ctab tr:last-child td{border-bottom:0}
 .alegend-c{justify-content:center;margin-top:2px}
 .dot-g{background:var(--green)}
 .dot-a{background:var(--amber)}
+.dot-b{background:#5ac8fa}
 .dot-n{background:#2b2b2e}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:5px;margin-right:6px}
 .legend-row{display:flex;flex-wrap:wrap;gap:6px 18px;margin:2px 0 8px;font-size:13px;color:var(--dim)}

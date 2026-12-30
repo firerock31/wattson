@@ -11,6 +11,46 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.16.0: is it the battery, or the cold?
+
+Wattson now has a **Battery health** view, contributed by Scott Hanselman
+([@shanselman](https://github.com/shanselman)).
+
+**Why we added it.** Scott and I were talking about battery drain, and kept
+coming back to a question the old Pack health chart couldn't answer. The
+car's own estimate of its battery capacity drifts, but is the pack wearing
+out, is it just cold outside, or did a software update change the math? Over
+a few months, all three look the same.
+
+**What it does.** Battery health compares your car's capacity estimate with
+the outside temperature and marks each software update it sees. Then it gives
+you a plain verdict, such as "Capacity estimate is stable" or "Estimate
+trending down", and says how confident it is. The verdict is the same in
+Studio (open Energy and range) and Classic, where it replaces Pack health.
+
+**What to expect.** It needs about 90 days of data and a change of season, and
+says "Not enough data yet" until then. It follows the car's own estimate, so
+it can't measure wear directly. [How it works](docs/battery-health-spec.md)
+covers the method, its limits and how often it gets it wrong.
+
+**Weather lookups.** To know the temperature on days you don't drive, Wattson
+now asks Open-Meteo about those days too. It sends the date and your car's
+location rounded to about 11 km. Set `WATTSON_PARKED_DAY_WEATHER=0` to turn
+that off.
+
+You can also download your weekly numbers without your VIN, name or location,
+if you want to compare cars with other owners. Wattson never sends them
+anywhere.
+
+**Thank you, Scott.** He took a chat between friends and came back with the
+analysis, both dashboards, 85 new tests, a simulation that measures how often
+the verdict is wrong, and a fix that makes building the dashboard much faster
+once you have years of history. He ran it on his own R2 first, too.
+
+This release also makes every dashboard link relative, so Wattson can sit
+behind a proxy under a path such as `https://example.com/wattson/`. See
+[CHANGELOG.md](CHANGELOG.md) for the details.
+
 ## New in 0.15.3: clearer parked days
 
 Studio's All activity list now shows days when the car stayed parked the
@@ -210,6 +250,13 @@ the fuel savings, phantom drain charts, and CSV export below.
   watts as the primary metric, drawn as a real-time timeline on short ranges,
   with a running estimate while the car is parked and awake/asleep labels on
   closed parks
+- **Battery health** tracks the car's capacity estimate against outside
+  temperature. It cannot measure wear directly. Weather lookups send
+  Open-Meteo the date and location rounded to 0.1 degrees, including parked
+  days (`WATTSON_PARKED_DAY_WEATHER=0` turns those off). It also records the
+  car's software version, so a jump that comes with an update is not mistaken
+  for wear. The weekly export omits identifiers but may still hint at a region
+  ([how it works](docs/battery-health-spec.md))
 - **Tire pressure tile**, per-tire pressures in the hero grid, amber/red
   warnings relative to your door-jamb placard pressure
 - **Fuel savings vs gas**, per-session and lifetime savings against a gas
@@ -223,8 +270,10 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
-clearer parked days in the All activity list (0.15.3).
-Before that, no more phantom charging sessions when the car wakes up
+**Battery health** (0.16.0, thanks @shanselman), which tells cold weather and
+software updates apart from a real downward trend, and relative links for
+running Wattson under a path.
+Before that, clearer parked days in the All activity list (0.15.3), no more phantom charging sessions when the car wakes up
 (0.15.2), a tidier All activity list on busy charging days (0.15.1,
 thanks @gdalgas), and **savings vs gas in Studio** (0.15.0), with gas prices from the
 EIA and a gas car that matches your model.
@@ -390,6 +439,8 @@ instead of failing it, and the dashboard says so while it waits.
 | `WATTSON_GAS_COMPARISON_MPG` | No | MPG of the gas car you compare against (default by model: `25` for an R2, `20` for an R1T or R1S) |
 | `WATTSON_GAS_AREA` | No | EIA area for gas prices, by code, for example `SCA` (California), `Y05LA` (Los Angeles) or `NUS` (U.S.). Default: the EIA area nearest home (see [Fuel savings vs gas](#fuel-savings-vs-gas)) |
 | `WATTSON_GAS_PRICE` | No | Pin a $/gal gas price for every day, with no network (the demo sets this) |
+| `WATTSON_WEATHER_DAILY_REQUESTS` | No | Most weather lookups (Open-Meteo) per day, for trips and parked days together (default `100`; `0` stops them all) |
+| `WATTSON_PARKED_DAY_WEATHER` | No | Set to `0` to skip weather lookups for days without a drive. Trips keep theirs, but [Battery health](docs/battery-health-spec.md) has less to go on (default on) |
 | `WATTSON_DASHBOARD_TOKEN` | No | Dashboard password; unset leaves the dashboard open (see [Exposing the dashboard](#exposing-the-dashboard)) |
 
 Drop a `hero.webp` image of your car in `assets/` to customize the dashboard
@@ -405,6 +456,10 @@ hero. (Optional; the layout holds without it.)
 - `studio/`, Wattson Studio: the interactive dashboard (`studio/web/`) and
   its data export (`studio/export.py`); see [studio/README.md](studio/README.md)
 - `auth.py`, one-time Rivian account linking
+- `battery_health.py`, temperature-adjusted capacity estimates and weekly
+  export (`python battery_health.py --export csv`)
+- `tools/`, scripts for developers: how often the battery health verdict is
+  wrong on simulated packs, and how long a publish takes on a big database
 - `geocode.py`, `weather.py`, location names and ambient temperatures
 - `gasprice.py`, weekly EIA gas prices for the area nearest home, fetched at most once a day
 - `api.py`, records what you paid per kWh at DC fast chargers
@@ -463,8 +518,8 @@ library (MIT). The send-destination protocol was reverse
 engineered by
 [walthowd/rivian-gen2-key-poc](https://github.com/walthowd/rivian-gen2-key-poc)
 (MIT); nav.py's header carries the details. Scott Hanselman
-([@shanselman](https://github.com/shanselman)) contributed the
-trip-map memory bound, CSV export, last-poll age, and a run of mobile
+([@shanselman](https://github.com/shanselman)) contributed
+Battery health, the trip-map memory bound, CSV export, last-poll age, and a run of mobile
 and savings fixes.
 
 ## License

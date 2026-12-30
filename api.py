@@ -19,7 +19,8 @@ import sqlite3
 import math
 import time
 
-from config import DB_PATH, PUBLIC_ORIGIN, USABLE_KWH
+import battery_health
+from config import DB_PATH, PUBLIC_ORIGIN, USABLE_KWH, VEHICLE_MODEL
 from readings import latest_reading
 from db import (apply_charge_price, charge_price_info,
                 reassign_charge_price)
@@ -46,7 +47,7 @@ def _err_page(msg, code):
         '<body style="background:#0b0d10;color:#fff;font-family:sans-serif;'
         'padding:40px;max-width:480px;margin:0 auto">'
         f"<p>{msg}</p>"
-        '<p><a href="/#charging" style="color:#7ed321">Back to dashboard</a></p>'
+        '<p><a href="../classic#charging" style="color:#7ed321">Back to dashboard</a></p>'
         "</body></html>", code)
 
 
@@ -236,6 +237,29 @@ def export_charges():
     return response
 
 
+@app.route("/api/battery-health.<any(csv, json):kind>")
+def export_battery_health(kind):
+    """Weekly capacity data without anything that identifies the car."""
+    if not auth.authorized(request.headers.get("Authorization"),
+                           request.cookies.get(SESSION_COOKIE)):
+        return "", 401
+    try:
+        data = battery_health.export_from_db(DB_PATH, VEHICLE_MODEL)
+    except sqlite3.Error:
+        app.logger.exception("Battery health export failed")
+        return _err_page("Battery history is unavailable. Please try again.",
+                         503)
+    if kind == "csv":
+        response = Response(battery_health.export_csv(data),
+                            mimetype="text/csv")
+    else:
+        response = jsonify(data)
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="wattson-battery-health.{kind}"')
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/api/charge-cost-form", methods=["POST"])
 def set_charge_cost_form():
     guard = _guard_charge_post()
@@ -289,7 +313,7 @@ def set_charge_cost_form():
         report.generate()
     except Exception:
         app.logger.exception("Dashboard regeneration failed")
-    return redirect("/#charging", code=303)
+    return redirect("../classic#charging", code=303)
 
 
 @app.route("/api/charge-price-reassign", methods=["POST"])
@@ -346,7 +370,7 @@ def reassign_charge_price_form():
         report.generate()
     except Exception:
         app.logger.exception("Dashboard regeneration failed")
-    return redirect("/#charging", code=303)
+    return redirect("../classic#charging", code=303)
 
 
 @app.route("/api/charge-cost", methods=["POST"])
@@ -427,7 +451,7 @@ def _login_page(error, code):
         ' initial-scale=1"><title>Wattson login</title></head>'
         '<body style="background:#0b0d10;color:#fff;font-family:sans-serif;'
         'padding:40px;max-width:320px;margin:0 auto">'
-        '<form method="post" action="/login"'
+        '<form method="post" action="login"'
         ' style="display:flex;flex-direction:column;gap:12px">'
         '<h1 style="margin:0">Wattson</h1>'
         '<p style="margin:0;color:#9aa0a6">This dashboard is private.</p>'
@@ -466,8 +490,10 @@ def login():
         return _login_page("bad", 401)
     if result == "throttled":
         return _login_page("throttled", 429)
-    # Always "/", never a caller-supplied target, so this is no open redirect.
-    resp = redirect("/", code=303)
+    # Always the home page ("./" from /login), never a caller-supplied
+    # target, so this is no open redirect. Relative, so it also works when
+    # Wattson is served under a path prefix.
+    resp = redirect("./", code=303)
     if result == "ok":
         resp.headers["Set-Cookie"] = auth.session_cookie(
             is_https(request.headers))
@@ -476,7 +502,7 @@ def login():
 
 @app.route("/logout", methods=["POST"])
 def logout():
-    resp = redirect("/login", code=303)
+    resp = redirect("login", code=303)
     resp.headers["Set-Cookie"] = auth.clear_cookie(is_https(request.headers))
     return resp
 

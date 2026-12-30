@@ -126,6 +126,12 @@
   & :is(.battery-readout > span, .chart-caption, .empty) { color: var(--muted); }
   & .energy .chart-caption { border-color: var(--stroke); }
   & .chart text { fill: var(--muted); }
+  & .health {
+    --health-capacity: #2c7350;
+    --health-range: #b55428;
+    --health-adjusted: #2a5f9e;
+    --health-mark: #7d7a6c;
+  }
   & .chart-gridline { stroke: #c6bdab; }
   & .chart-fill stop { stop-color: #81adb4; }
   & .chart-fill stop:first-child { stop-opacity: 0.52; }
@@ -196,7 +202,7 @@
     border-radius: 3px;
   }
   & .segments button { color: var(--muted); }
-  & .energy .segments button[aria-pressed="true"] {
+  & :is(.energy, .health) .segments button[aria-pressed="true"] {
     background: var(--ink);
     color: var(--surface);
     border-radius: 2px;

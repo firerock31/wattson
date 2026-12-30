@@ -327,7 +327,7 @@ describe('cost modal AJAX save', () => {
     ctx.sandbox.saveCost();
     await flush();
     assert.equal(fetchMock.calls.length, 1);
-    assert.equal(fetchMock.calls[0].url, '/api/charge-cost');
+    assert.equal(fetchMock.calls[0].url, 'api/charge-cost');
     assert.deepEqual(fetchMock.calls[0].body,
       { charge_id: 1, start_ts: 100, cost_per_kwh: 0.5 });
     assert.equal(ctx.reloadCalls.count, 1);

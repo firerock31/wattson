@@ -648,6 +648,59 @@ main {
   stroke-dashoffset: 0;
   animation: none;
 }
+.health {
+  --health-capacity: #13794e;
+  --health-range: #d0762a;
+  --health-adjusted: #2f6fb3;
+  --health-mark: #8a978e;
+}
+.health .two-stats { margin-top: 10px; }
+.health .mini-stat:nth-child(3) { grid-column: 1 / -1; }
+.health .mini-stat small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.health .segments { margin-top: 18px; }
+.health .chart {
+  height: 190px;
+  margin-top: 12px;
+}
+.health .chart-gridline { stroke: var(--stroke); }
+.health path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.health-capacity { stroke: var(--health-capacity); fill: var(--health-capacity); background: var(--health-capacity); }
+.health-range { stroke: var(--health-range); fill: var(--health-range); background: var(--health-range); }
+.health-adjusted { stroke: var(--health-adjusted); fill: var(--health-adjusted); background: var(--health-adjusted); }
+.health-mark { stroke: var(--health-mark); stroke-dasharray: 3 3; }
+.health-hit { stroke: transparent; stroke-width: 12; }
+.health-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.health-legend i {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.health-legend .health-mark {
+  width: 0;
+  height: 12px;
+  border-radius: 0;
+  border-left: 1px dashed var(--health-mark);
+}
+.health-verdict { margin: 18px 0 0; font-size: 14px; font-weight: 600; }
+.health .footnote { margin-top: 6px; }
+.health-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; }
+.health-links a { color: var(--ink); text-decoration: none; }
 .chart-caption {
   font: 11px var(--mono);
   color: #5a685e;

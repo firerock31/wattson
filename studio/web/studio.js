@@ -1,7 +1,7 @@
 import { applyIcons } from "./icons.js?v=viewer-qa";
 import { PAINTS, paintById } from "./paints.js?v=r1-paints";
 import { DEFAULT_MODEL, MODELS, modelById, modelFromName } from "./models.js?v=order";
-import { navigation } from "./navigation.js?v=wattson-0.11.0";
+import { navigation } from "./navigation.js?v=wattson-0.16.0";
 
 const $ = (id) => document.getElementById(id);
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
@@ -736,6 +736,97 @@ const stat = (label, value) =>
   "</span><b>" +
   esc(value) +
   "</b></div>";
+// Battery health: battery_health.py does the analysis and words every figure,
+// so this only lays out what Wattson Classic shows too.
+let healthRange = "All";
+const healthLines = [["capacity", 1], ["range", 2], ["adjusted", 3]];
+const healthView = (h) => h.views.find((v) => v.key === healthRange) || h.views.at(-1);
+function healthSection(h) {
+  const note = (text) => text ? '<small class="footnote">' + esc(text) + "</small>" : "";
+  const tile = (label, value, sub) =>
+    '<div class="mini-stat"><span>' + esc(label) + "</span><b>" + esc(value) + "</b><small>" + esc(sub) + "</small></div>";
+  const trend = (label, rate) => note(label + ": " +
+    (rate.value ? `${rate.value}% / year (${rate.note}). ` : rate.note + ". ") + (rate.hint || ""));
+  const names = { capacity: "Pack capacity", range: "Implied full range", adjusted: h.adjusted_name };
+  const current = healthView(h);
+  return '<section class="health" id="battery-health"><h3>Battery health</h3>' +
+    note("The car’s own estimates, not measured wear.") +
+    '<div class="two-stats">' +
+    tile("Pack capacity", h.capacity.value + " kWh", h.capacity.change) +
+    (h.range ? tile("Implied full range", h.range.value + " mi", h.range.change)
+      : tile("Implied full range", "—", h.no_range)) +
+    (h.software_version ? tile("Software", h.software_version, h.software_since || "no update seen yet") : "") +
+    "</div>" +
+    (current
+      ? (h.views.length > 1
+          ? '<div class="segments" role="group" aria-label="Battery health period">' +
+            h.views.map((v) => '<button data-health="' + esc(v.key) + '" aria-pressed="' + (v === current) + '">' +
+              esc(v.key) + "</button>").join("") + "</div>"
+          : "") +
+        '<div class="chart" id="health-chart"></div><div class="health-legend">' +
+        healthLines.filter(([id]) => names[id] && (id !== "range" || h.range))
+          .map(([id]) => '<span><i class="health-' + id + '"></i>' + esc(names[id]) + "</span>").join("") +
+        (h.views.some((v) => v.marks.length) ? '<span><i class="health-mark"></i>Software update</span>' : "") +
+        "<span>" + esc(h.baseline) + "</span></div>"
+      : "") +
+    '<h4 class="health-verdict">' + esc(h.verdict + (h.confidence ? ` (${h.confidence} confidence)` : "")) + "</h4>" +
+    [h.note, ...h.shifts].map(note).join("") +
+    trend("Temperature-adjusted trend", h.adjusted) +
+    trend("Trend as reported", h.raw) +
+    note(h.coverage) +
+    note(h.earlier_updates) +
+    '<div class="health-links">' +
+    // The static demo has no API to serve the files.
+    (state.mode === "demo" ? "" :
+      '<a class="text-action" href="api/battery-health.csv">Export CSV</a>' +
+      '<a class="text-action" href="api/battery-health.json">Export JSON</a>') +
+    '<a class="text-action" href="classic#battery-health">See it in Classic</a></div></section>';
+}
+function drawHealth() {
+  const host = $("health-chart"), h = state?.battery_health;
+  if (!host || !h?.views?.length) return;
+  const { points, marks, low, high } = healthView(h);
+  const W = Math.max(230, host.clientWidth), H = host.clientHeight || 190,
+    L = 28, R = 20, T = 18, B = 26, char = 6.1;
+  const last = points.length - 1, gap = (W - L - R) / Math.max(1, last);
+  const x = (i) => L + i * gap, y = (v) => T + ((high - v) / (high - low)) * (H - T - B);
+  let svg = '<svg role="img" aria-label="' + esc("Battery health trend. " + h.baseline + ".") +
+    '" viewBox="0 0 ' + W + " " + H + '">';
+  const step = high - low <= 12 ? 2 : 5;
+  for (let v = Math.ceil(low / step) * step; v <= high; v += step)
+    svg += '<line class="chart-gridline" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) +
+      '" stroke="#e1e6df"/><text x="' + (L - 7) + '" y="' + (y(v) + 3) + '" text-anchor="end">' + v + "</text>";
+  // A version that would run into the one before is left to its tooltip and
+  // the list of updates.
+  let from = 0;
+  for (const [at, version, day] of marks) {
+    const half = (version.length * char) / 2, mid = Math.min(Math.max(x(at), half), W - half);
+    svg += "<g><title>" + esc("Software " + version + ", " + day) + "</title>" +
+      ["health-hit", "health-mark"].map((c) => '<line class="' + c + '" x1="' + x(at) + '" x2="' + x(at) +
+        '" y1="' + T + '" y2="' + (H - B) + '"/>').join("") + "</g>";
+    if (mid - half < from) continue;
+    svg += '<text x="' + mid + '" y="10" text-anchor="middle">' + esc(version) + "</text>";
+    from = mid + half + 5;
+  }
+  for (const [id, column] of healthLines) {
+    if (id === "adjusted" && !h.adjusted_name) continue;
+    let d = "", open = false, dots = "";
+    points.forEach((p, i) => {
+      const v = p[column];
+      if (v == null) { open = false; return; }
+      d += (open ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1);
+      // A point with a gap on both sides has no line to show it.
+      if (!open && points[i + 1]?.[column] == null)
+        dots += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="2"/>';
+      open = true;
+    });
+    svg += '<g class="health-' + id + '"><path d="' + d + '"/>' + dots + "</g>";
+  }
+  const every = Math.ceil(Math.max(1, last) / 4);
+  for (let i = last; i >= 0; i -= every)
+    svg += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(points[i][0]) + "</text>";
+  host.innerHTML = svg + "</svg>";
+}
 let energyView = "overview", exampleActive = false, eventOrigin = null;
 // period stays null until the person picks one; until then the ledger opens on
 // the most recent period that has sessions.
@@ -887,7 +978,7 @@ async function savePrice(d, rate) {
   try {
     if (state.mode === "demo") await new Promise(resolve => setTimeout(resolve, 450));
     else {
-      const response = await fetch("/api/charge-cost", {
+      const response = await fetch("api/charge-cost", {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ start_ts: ts, cost_per_kwh: rate === null ? "" : rate }),
@@ -1155,6 +1246,10 @@ function renderDetails(quiet = false) {
           " hours parked</small>",
       );
     }
+    if (state?.battery_health?.views) {
+      body.insertAdjacentHTML("beforeend", healthSection(state.battery_health));
+      drawHealth();
+    }
     plot($("detail-chart"), 1, $("detail-chart-caption"));
   } else if (key === "tires") {
     body.innerHTML =
@@ -1346,6 +1441,14 @@ $("detail-body").addEventListener("keydown", (e) => {
   if (next && !next.disabled) next.focus();
 });
 document.addEventListener("click", (e) => {
+  const health = e.target.closest("[data-health]");
+  if (health) {
+    healthRange = health.dataset.health;
+    for (const el of health.parentElement.children)
+      el.setAttribute("aria-pressed", String(el === health));
+    drawHealth();
+    return;
+  }
   const energy = e.target.closest("[data-energy]");
   if (energy) {
     energyView = energy.dataset.energy;
@@ -2022,5 +2125,8 @@ setInterval(() => {
 let resizeTimer;
 new ResizeObserver(() => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(drawChart, 100);
+  resizeTimer = setTimeout(() => {
+    drawChart();
+    drawHealth();
+  }, 100);
 }).observe($("chart"));

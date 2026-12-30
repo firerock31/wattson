@@ -129,6 +129,17 @@ LOCAL_TZ = ZoneInfo(os.environ.get("WATTSON_TIMEZONE",
 # Leave unset for local-only use, where the request itself is the origin.
 PUBLIC_ORIGIN = os.environ.get("WATTSON_PUBLIC_ORIGIN", "").strip() or None
 
+# Historical weather (Open-Meteo) gives trips and parked days their outside
+# temperature. At most this many requests per local day, for both together;
+# 0 stops them all. Open-Meteo's free limit is 10,000 a day.
+WEATHER_DAILY_REQUESTS = max(0, int(
+    os.environ.get("WATTSON_WEATHER_DAILY_REQUESTS", "").strip() or 100))
+# Days without a drive are looked up too, for Battery health. Set to 0 to
+# look up trips only.
+PARKED_DAY_WEATHER = (
+    os.environ.get("WATTSON_PARKED_DAY_WEATHER", "").strip().lower()
+    not in ("0", "false", "no", "off"))
+
 # Subset of GraphQL vehicle-state properties we poll (keeps payloads small).
 # NOTE: "powerKW" is NOT a valid vehicleState field (Rivian returns
 # GRAPHQL_VALIDATION_FAILED for it), so charge power is derived from the
@@ -152,6 +163,12 @@ PROPS = (
     "cabinPreconditioningStatus",
     "driveMode",
 )
+# Properties worth having but not worth losing a poll over: Rivian fails the
+# whole request when it rejects one field, so riv.py asks again without these
+# and leaves them out for a while. otaCurrentVersion is the installed
+# software version; its year, week and number come separately too, but only
+# repeat what the version string says.
+OPTIONAL_PROPS = ("otaCurrentVersion",)
 
 # Adaptive polling tiers (seconds). Reads hit Rivian's cloud cache, not the
 # car, so fast polling while driving costs no extra battery: the car is
