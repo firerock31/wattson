@@ -41,6 +41,15 @@ class DetectClimateTests(unittest.TestCase):
                      [snap(T, 80.0), snap(T + 3600, 79.8)])
         self.assertEqual(out[0][2], "parked")
 
+    def test_catch_up_after_waking_stays_parked(self):
+        # Offline readings repeat 80.0 until the car wakes; the real level
+        # was already 79.0 and does not move after that.
+        snaps = [dict(snap(T, 80.0), cloud_online=0),
+                 dict(snap(T + 900, 79.0), cloud_online=1),
+                 dict(snap(T + 3600, 79.0), cloud_online=1)]
+        out = detect([[T, T + 3600, "parked"]], snaps)
+        self.assertEqual(out[0][2], "parked")
+
     def test_single_gauge_step_stays_parked(self):
         # One 0.1% gauge tick over 10 min is 0.60%/hr, above the rate bar;
         # the minimum-drop floor keeps it from painting the park climate.
