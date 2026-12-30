@@ -7,8 +7,8 @@ temperature, and separates the part of any drift that follows temperature
 from the part that follows time. docs/battery-health-spec.md explains the
 method and what it cannot tell.
 
-Everything except load() is a pure function, so it can be tested without a
-database.
+Everything above the "database" section is a pure function, so it can be
+tested without one.
 
 Usage:
     python battery_health.py                          # print the report
@@ -63,6 +63,9 @@ SHIFT_REACH_DAYS = 7        # a jump this close to the update counts as its doin
 SHIFT_WINDOW_DAYS = 28      # days compared on either side of the update
 SHIFT_MIN_DAYS = 5          # days with readings needed on both sides of a jump
 SHIFT_TEMP_F = 8.0          # weather that turned this much may explain it instead
+
+# Saved daily figures (the battery_days table)
+DAYS_VERSION = 1            # raise when daily figures are worked out differently
 
 EXPORT_SCHEMA = 1
 EXPORT_FIELDS = ("week_start", "odometer_bucket_mi", "capacity_kwh_median",
@@ -400,7 +403,7 @@ def _coupled(weeks) -> bool:
 
 
 def _judge(r: dict) -> tuple[str, str]:
-    """(verdict, reason) from the figures analyze() has collected."""
+    """(verdict, reason) from the figures analyze_days() has collected."""
     if r["span_days"] < MIN_SPAN_DAYS:
         return "insufficient", "short"
     if r["n_weeks"] < MIN_WEEKS:
@@ -449,12 +452,6 @@ def _confidence(r: dict) -> str | None:
     if r["shifts"]:
         level -= 1
     return ("low", "medium", "high")[max(0, level)]
-
-
-def analyze(samples: list[dict], tz=LOCAL_TZ) -> dict | None:
-    """The full report from usable_samples(), or None without any data."""
-    days = daily(samples, tz)
-    return analyze_days(days) if days else None
 
 
 def analyze_days(days: list[dict]) -> dict:
@@ -767,27 +764,207 @@ SNAPSHOT_COLUMNS = ("ts, soc, capacity_kwh, range_mi, charger_state, odometer,"
                     " cloud_online, cloud_sync_ts, lat, lon, sw_version")
 
 
-def load(con, snapshots: list[dict] | None = None) -> list[dict]:
+def _midnight(day: date) -> float:
+    return datetime(day.year, day.month, day.day, tzinfo=LOCAL_TZ).timestamp()
+
+
+def _local_day(ts) -> date:
+    return datetime.fromtimestamp(ts, LOCAL_TZ).date()
+
+
+# A reading that settles whether zeroed ones next to it are glitches.
+NOT_ZEROED = "(soc > 0 OR (soc = 0 AND range_mi > 0))"
+
+
+def _snapshots(con, start: date | None, end: date | None) -> list[dict]:
+    """Snapshots from the start through the end day, without glitches, plus
+    what usable_samples() needs to judge the first of them."""
+    names = [c.strip() for c in SNAPSHOT_COLUMNS.split(",")]
+    have = {row[1] for row in con.execute("PRAGMA table_info(snapshots)")}
+    # A database the poller has not upgraded yet has no sw_version.
+    columns = ", ".join(c if c != "sw_version" or c in have else f"NULL AS {c}"
+                        for c in names)
+
+    def rows(where, params=()):
+        return [dict(zip(names, row)) for row in con.execute(
+            f"SELECT {columns} FROM snapshots {where} ORDER BY ts", params)]
+
+    def clean(first, last):
+        """The believable readings with first <= ts <= last. A glitch is
+        judged by the nearest readings around it, so read out to those."""
+        before = con.execute(f"SELECT MAX(ts) FROM snapshots WHERE ts < ? AND {NOT_ZEROED}",
+                             (first,)).fetchone()[0]
+        after = con.execute(f"SELECT MIN(ts) FROM snapshots WHERE ts > ? AND {NOT_ZEROED}",
+                            (last,)).fetchone()[0]
+        return [s for s in drop_glitches(rows(
+                    "WHERE ts >= ? AND ts <= ?",
+                    (-math.inf if before is None else before,
+                     math.inf if after is None else after)))
+                if first <= s["ts"] <= last]
+
+    if start is None:
+        return drop_glitches(rows(""))
+    # A day earlier, so that a wake shortly before the first day counts.
+    since = _midnight(start - timedelta(days=1))
+    # The last reading, connection and version can be older than that.
+    context = {}
+    for known in ("capacity_kwh > 0", "cloud_online IS NOT NULL",
+                  "sw_version IS NOT NULL AND capacity_kwh > 0"):
+        if "sw_version" in known and "sw_version" not in have:
+            continue
+        ts, found = since, []
+        while ts is not None and not found:
+            ts = con.execute(f"SELECT MAX(ts) FROM snapshots WHERE ts < ? AND {known}",
+                             (ts,)).fetchone()[0]
+            found = clean(ts, ts) if ts is not None else []
+        context.update((s["ts"], s) for s in found)
+    return ([context[ts] for ts in sorted(context)]
+            + clean(since, _midnight(end + timedelta(days=1))))
+
+
+def load(con, start: date | None = None, end: date | None = None) -> list[dict]:
     """usable_samples() from the database, with temperatures joined.
 
-    snapshots, when given, are SNAPSHOT_COLUMNS rows oldest first with
-    glitches already dropped, so a caller that has them saves a second read.
+    Reads everything, or just the local days from start through end.
     """
-    if snapshots is None:
-        names = [c.strip() for c in SNAPSHOT_COLUMNS.split(",")]
-        snapshots = drop_glitches([dict(zip(names, row)) for row in con.execute(
-            f"SELECT {SNAPSHOT_COLUMNS} FROM snapshots ORDER BY ts")])
+    snapshots = _snapshots(con, start, end)
+    if start is None:
+        low, high, first, last = "", "~", -math.inf, math.inf
+    else:
+        low, high = start.isoformat(), end.isoformat()
+        first, last = _midnight(start), _midnight(end + timedelta(days=1))
     cells = defaultdict(list)
     for day, hour, lat, lon, temp in con.execute(
             "SELECT day, hour, lat_r, lon_r, temp_f FROM weather_cache"
-            " WHERE temp_f IS NOT NULL"):
+            " WHERE temp_f IS NOT NULL AND day BETWEEN ? AND ?", (low, high)):
         cells[day, hour].append((lat, lon, temp))
     trips = [tuple(row) for row in con.execute(
         "SELECT start_ts, temp_f FROM trips WHERE temp_f IS NOT NULL"
-        " ORDER BY start_ts")]
+        " AND start_ts BETWEEN ? AND ? ORDER BY start_ts",
+        (first - TRIP_TEMP_REACH_S, last + TRIP_TEMP_REACH_S))]
     starts = [t[0] for t in trips]
-    return usable_samples(
-        snapshots, lambda s: _temp_at(s, cells, trips, starts))
+    return [s for s in usable_samples(
+                snapshots, lambda s: _temp_at(s, cells, trips, starts)
+                if first <= s["ts"] < last else None)
+            if first <= s["ts"] < last]
+
+
+DAY_FIELDS = ("day", "capacity", "range", "temp_f", "odo_mi", "n", "sw")
+
+
+def _weather_stamps(con) -> dict[date, str]:
+    """Per day, a mark that changes when temperatures for it arrive.
+
+    Weather is often filled in long after the day itself. Trips count for
+    the days around them too, because their temperature reaches 12 hours.
+    """
+    found = defaultdict(lambda: [0, 0.0, 0, 0.0, 0])
+    for day, n, total in con.execute(
+            "SELECT day, COUNT(temp_f), TOTAL(temp_f) FROM weather_cache GROUP BY day"):
+        found[date.fromisoformat(day)][:2] = n, total
+    for ts, temp in con.execute(
+            "SELECT start_ts, temp_f FROM trips WHERE temp_f IS NOT NULL ORDER BY start_ts"):
+        day = _local_day(ts)
+        for d in (day - timedelta(days=1), day, day + timedelta(days=1)):
+            mark = found[d]
+            mark[2:] = mark[2] + 1, mark[3] + temp, mark[4] + ts
+    return defaultdict(str, {day: "/".join(f"{v:.1f}" if i in (1, 3) else str(v)
+                                           for i, v in enumerate(mark))
+                             for day, mark in found.items()})
+
+
+def load_days(con, save: bool = False) -> list[dict]:
+    """daily() for the whole history, reading only what changed.
+
+    The battery_days table keeps finished days, so a poll costs the last two
+    or three days rather than years of snapshots. A day is worked out again
+    when readings arrive for it or shortly after it, or its temperatures
+    change. With save, the result is stored; without, the database is only
+    read, so an export works on a read-only connection.
+    """
+    settings = f"{DAYS_VERSION} {LOCAL_TZ.key} {ODOMETER_METERS_PER_UNIT}"
+    newest = con.execute("SELECT MAX(id) FROM snapshots").fetchone()[0]
+    if newest is None:
+        return []
+    stamps = _weather_stamps(con)
+    usable, kept, dirty = False, {}, None
+    try:
+        row = con.execute("SELECT value FROM meta WHERE key = 'battery_days'").fetchone()
+        saved = json.loads(row[0]) if row else {}
+        if saved.get("settings") == settings and saved["last_id"] <= newest:
+            kept = {date.fromisoformat(r[0]): r for r in con.execute(
+                f"SELECT {', '.join(DAY_FIELDS)}, stamp FROM battery_days")}
+            usable = True
+            first = con.execute("SELECT MIN(ts) FROM snapshots WHERE id > ?",
+                                (saved["last_id"],)).fetchone()[0]
+            if first is not None:
+                # A new reading can show that the last one before it, and
+                # any zeroed ones in between, were glitches.
+                before = con.execute(
+                    f"SELECT MAX(ts) FROM snapshots WHERE ts < ? AND {NOT_ZEROED}",
+                    (first,)).fetchone()[0]
+                dirty = _local_day(first if before is None else before)
+    except (sqlite3.OperationalError, ValueError, KeyError):
+        pass  # no table yet, or a marker we cannot read
+
+    if usable:
+        redo = [d for d, r in kept.items()
+                if (dirty is None or d < dirty) and r[-1] != stamps[d]]
+        ranges = _runs(redo)
+        if dirty is not None:
+            newest_ts = con.execute("SELECT MAX(ts) FROM snapshots").fetchone()[0]
+            ranges.append((dirty, _local_day(newest_ts)))
+    else:
+        kept, ranges = {}, [(None, None)]
+    fresh, gone = [], set()
+    for start, end in ranges:
+        gone |= {d for d in kept if start <= d <= end} if start else set()
+        fresh += daily(load(con, start, end), LOCAL_TZ)
+    if save and ranges:
+        _save_days(con, fresh, gone if usable else None, stamps,
+                   {"settings": settings, "last_id": newest})
+    days = {d: dict(zip(DAY_FIELDS, (d,) + tuple(r)[1:-1]))
+            for d, r in kept.items() if d not in gone}
+    days |= {d["day"]: d for d in fresh}
+    return [days[d] for d in sorted(days)]
+
+
+def _runs(days) -> list[tuple[date, date]]:
+    """Days grouped into (first, last) runs of consecutive days."""
+    out = []
+    for day in sorted(days):
+        if out and day - out[-1][1] == timedelta(days=1):
+            out[-1] = (out[-1][0], day)
+        else:
+            out.append((day, day))
+    return out
+
+
+def _save_days(con, fresh, gone, stamps, marker):
+    """Replace the `gone` days (None: all) with the fresh ones."""
+    try:
+        if gone is None:
+            con.execute("DELETE FROM battery_days")
+        else:
+            con.executemany("DELETE FROM battery_days WHERE day = ?",
+                            [(d.isoformat(),) for d in gone])
+        con.executemany(
+            f"INSERT OR REPLACE INTO battery_days ({', '.join(DAY_FIELDS)}, stamp)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            [(d["day"].isoformat(), *(d[f] for f in DAY_FIELDS[1:]), stamps[d["day"]])
+             for d in fresh])
+        con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('battery_days', ?)",
+                    (json.dumps(marker),))
+        con.commit()
+    except sqlite3.OperationalError as exc:
+        con.rollback()  # busy or missing table: the next publish tries again
+        print(f"Battery health could not save its daily figures: {exc}")
+
+
+def analyze_db(con, save: bool = False) -> dict | None:
+    """The full report from the database, or None without any readings."""
+    days = load_days(con, save)
+    return analyze_days(days) if days else None
 
 
 def _temp_at(s, cells, trips, starts):
@@ -812,7 +989,7 @@ def _read_only(path):
 
 def export_from_db(path, model: str = VEHICLE_MODEL) -> dict:
     with closing(_read_only(path)) as con:
-        return export_data(weekly(daily(load(con))), model)
+        return export_data(weekly(load_days(con)), model)
 
 
 def main(argv=None) -> int:
@@ -828,7 +1005,7 @@ def main(argv=None) -> int:
                     else json.dumps(data, indent=2) + "\n")
         else:
             with closing(_read_only(DB_PATH)) as con:
-                text = text_report(analyze(load(con))) + "\n"
+                text = text_report(analyze_db(con)) + "\n"
     except sqlite3.Error as exc:
         print(f"Could not read the Wattson database: {exc}", file=sys.stderr)
         return 1

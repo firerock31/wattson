@@ -113,7 +113,7 @@ def battery_verdict(db, result):
     import battery_health
     if result is _NOT_COMPUTED:
         try:
-            result = battery_health.analyze(battery_health.load(db))
+            result = battery_health.analyze_db(db)
         except sqlite3.Error:  # a database from before the columns it needs
             return None
     return result and dict(verdict=battery_health.headline(result),

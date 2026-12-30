@@ -331,6 +331,9 @@ class DatabaseCase(unittest.TestCase):
         with db.connect() as con:
             con.execute("UPDATE snapshots SET sw_version=? WHERE ts >= ?",
                         (version, start.timestamp()))
+            # Snapshots never change once stored, so the daily figures do not
+            # look for that: start them over.
+            con.execute("DELETE FROM meta WHERE key='battery_days'")
 
     def seed(self, n, weather_cached=True, **pack):
         """Four readings a day of a synthetic pack, with private-looking
@@ -374,6 +377,96 @@ class TemperatureJoinTests(DatabaseCase):
                 con.execute("INSERT INTO weather_cache VALUES (?,?,30.0,-98.8,90)",
                             (START.isoformat(), hour))
         self.assertEqual(self.temps(), {44.0})
+
+
+class DailyFiguresTests(DatabaseCase):
+    """The saved daily figures always equal a full recomputation."""
+
+    def check(self, con, save=True):
+        self.assertEqual(bh.load_days(con, save), bh.daily(bh.load(con)))
+
+    def rows_read(self, con):
+        with mock.patch.object(bh, "usable_samples", wraps=bh.usable_samples) as used:
+            bh.load_days(con, save=True)
+        return sum(len(c.args[0]) for c in used.call_args_list)
+
+    def add(self, con, ts, **over):
+        row = snap(int(ts), lat=41.2, lon=-98.8, **over)
+        con.execute(f"INSERT INTO snapshots ({', '.join(row)})"
+                    f" VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+
+    def test_equal_to_a_full_read_after_every_poll(self):
+        for seed in range(4):
+            with self.subTest(seed=seed), db.connect() as con:
+                for table in ("snapshots", "trips", "weather_cache", "battery_days", "meta"):
+                    con.execute(f"DELETE FROM {table}")
+                self.poll_at_random(con, random.Random(seed))
+
+    def poll_at_random(self, con, rng):
+        ts, sync, online, soc, bad = self.noon(0), 0, 1, 60.0, False
+        for i in range(250):
+            # Mostly minutes apart, sometimes days or weeks without polls.
+            ts += rng.choice([120, 600, 1500, 3600, 9000] * 8 + [86400 * 2, 86400 * 40])
+            online = rng.choice([online, online, online, 0, 1, None])
+            sync = ts if online else sync
+            soc = max(5.0, min(90.0, soc + rng.choice([0, 0, -1, 2])))
+            # Impossible readings, now and then for hours or days on end.
+            bad = rng.random() < (0.8 if bad else 0.1)
+            self.add(con, ts, soc=0 if bad else soc, range_mi=0 if bad else soc * 3,
+                     capacity_kwh=rng.choice([90.1, 90.2, 90.2, 0, None]),
+                     cloud_online=online, cloud_sync_ts=sync,
+                     charger_state=rng.choice([None, None, "charging_active"]),
+                     sw_version=rng.choice([None, f"1.{i // 50}"]))
+            if rng.random() < 0.1:
+                con.execute("INSERT INTO trips (start_ts, end_ts, temp_f) VALUES (?,?,?)",
+                            (ts - rng.randrange(90000), ts, rng.uniform(20, 90)))
+            if rng.random() < 0.1:
+                day = bh._local_day(ts - rng.randrange(86400 * 60))
+                con.executemany("INSERT OR REPLACE INTO weather_cache VALUES (?,?,?,-98.8,?)",
+                                [(day.isoformat(), h, rng.choice([41.2, 41.4]), 40 + h)
+                                 for h in range(24)])
+            self.check(con, save=rng.random() < 0.7)
+
+    @staticmethod
+    def noon(day):
+        return datetime.combine(START + timedelta(days=day), datetime.min.time(),
+                                LOCAL_TZ).timestamp() + 43200
+
+    def test_a_poll_costs_days_and_late_weather_reaches_old_days(self):
+        self.seed(200)
+        with db.connect() as con:
+            self.assertEqual(self.rows_read(con), 800)
+            self.assertEqual(self.rows_read(con), 0)
+            self.add(con, self.noon(199) + 43000)
+            self.assertLess(self.rows_read(con), 20)
+            con.execute("UPDATE weather_cache SET temp_f = temp_f + 9 WHERE day = ?",
+                        ((START + timedelta(days=50)).isoformat(),))
+            self.check(con, save=False)
+            self.assertLess(self.rows_read(con), 20)
+            self.add(con, self.noon(20))  # an old reading turns up
+            self.check(con)
+
+    def test_restored_database_and_changed_settings_start_over(self):
+        self.seed(20)
+        with db.connect() as con:
+            bh.load_days(con, save=True)
+            con.execute("DELETE FROM snapshots WHERE id > 40")
+            self.check(con)
+            with mock.patch.object(bh, "LOCAL_TZ", ZoneInfo("Asia/Tokyo")):
+                self.assertEqual(bh.load_days(con, save=True),
+                                 bh.daily(bh.load(con), ZoneInfo("Asia/Tokyo")))
+            self.check(con)
+
+    def test_export_only_reads_and_works_before_an_upgrade(self):
+        self.seed(30)
+        expected = bh.export_from_db(self.database)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM battery_days")
+                             .fetchone()[0], 0)
+            con.execute("DROP TABLE battery_days")
+            con.execute("DROP INDEX idx_snap_sw")
+            con.execute("ALTER TABLE snapshots DROP COLUMN sw_version")
+        self.assertEqual(bh.export_from_db(self.database), expected)
 
 
 class ExportTests(DatabaseCase):
@@ -526,7 +619,7 @@ class DashboardTests(DatabaseCase):
     def test_publish_reuses_classic_analysis_even_without_data(self):
         for n in (0, 300):
             self.seed(n, cold_kwh=0.06)
-            with mock.patch.object(bh, "load", wraps=bh.load) as load:
+            with mock.patch.object(bh, "load_days", wraps=bh.load_days) as load:
                 report.generate()
                 load.assert_called_once()
             state = json.loads((self.page.parent / "telemetry.json").read_text())

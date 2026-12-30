@@ -619,7 +619,7 @@ def _pack_svg(series: list[tuple[str, float, float]],
 
 
 def _battery_health_html(health: dict | None) -> str:
-    """The Battery health card: what battery_health.analyze() concluded."""
+    """The Battery health card: what battery_health.py concluded."""
     if health is None:
         return ""
     # The static demo has no API to serve the file.
@@ -1991,9 +1991,10 @@ def generate() -> None:
         latest = latest_reading([dict(r) for r in con.execute(
             "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 6")])
         snapshots = drop_glitches([dict(r) for r in con.execute(
-            f"SELECT {battery_health.SNAPSHOT_COLUMNS} FROM snapshots ORDER BY ts")])
+            "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, cloud_sync_ts,"
+            " charger_state FROM snapshots ORDER BY ts")])
         try:
-            health = battery_health.analyze(battery_health.load(con, snapshots))
+            health = battery_health.analyze_db(con, save=True)
             batteryhealth = _battery_health_html(health)
         except Exception:
             # One card must not take the dashboard down with it.

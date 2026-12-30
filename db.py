@@ -130,6 +130,21 @@ CREATE TABLE IF NOT EXISTS weather_cache(
     PRIMARY KEY (day, hour, lat_r, lon_r)
 );
 
+-- Battery health's figures for each finished day, so a publish or export
+-- need not read every snapshot again (battery_health.load_days). Only a
+-- cache: safe to empty, together with the battery_days row in meta. `stamp`
+-- changes when temperatures arrive late for that day.
+CREATE TABLE IF NOT EXISTS battery_days(
+    day TEXT PRIMARY KEY,
+    capacity REAL,
+    range REAL,
+    temp_f REAL,
+    odo_mi REAL,
+    n INTEGER,
+    sw TEXT,
+    stamp TEXT
+);
+
 -- Manually entered charging prices, kept apart from the derived charges
 -- table on purpose: rebuilds delete and recreate charge sessions (their
 -- numeric ids are unstable), so a price stored on the session row would
@@ -192,6 +207,9 @@ def init():
             name = col.split()[0]
             if name not in snap_cols:
                 con.execute(f"ALTER TABLE snapshots ADD COLUMN {col}")
+        # Keeps "the last known version" cheap for a car that reports none.
+        con.execute("CREATE INDEX IF NOT EXISTS idx_snap_sw ON snapshots(ts)"
+                    " WHERE sw_version IS NOT NULL")
         trip_cols = {r["name"] for r in
                      con.execute("PRAGMA table_info(trips)").fetchall()}
         if "bracketed" not in trip_cols:
