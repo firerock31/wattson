@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""Battery health: is the pack losing capacity, or is it cold weather?
+
+The car reports its own estimate of pack capacity with every poll. This
+module boils those readings down to weekly medians, joins them to outside
+temperature, and separates the part of any drift that follows temperature
+from the part that follows time. docs/battery-health-spec.md explains the
+method and what it cannot tell.
+
+Everything except load() is a pure function, so it can be tested without a
+database.
+
+Usage:
+    python battery_health.py                          # print the report
+    python battery_health.py --export csv             # anonymized weekly data
+    python battery_health.py --export json --out FILE
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import math
+import sqlite3
+import sys
+from bisect import bisect_left
+from collections import defaultdict
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from statistics import mean, median, pstdev
+
+from config import DB_PATH, LOCAL_TZ, ODOMETER_METERS_PER_UNIT, VEHICLE_MODEL
+from readings import drop_glitches
+
+# Which readings count
+MIN_RANGE_SOC = 20.0        # % below which range / battery % is mostly rounding
+WAKE_SETTLE_S = 10 * 60     # estimates can still be moving this long after waking
+CHARGING_STATES = ("charging_active", "charging_connecting", "charging")
+CELL_REACH_DEG = 0.5        # a cached weather cell this close still counts
+TRIP_TEMP_REACH_S = 12 * 3600
+BASELINE_DAYS = 7           # days with data; matches the Pack health chart
+
+# When a verdict is allowed
+MIN_SPAN_DAYS = 90
+MIN_WEEKS = 8
+MIN_TEMP_COVERAGE = 0.6     # share of weeks with a known temperature
+MIN_TEMP_SPREAD_F = 15.0
+FULL_YEAR_DAYS = 365
+MAX_TIME_TEMP_CORR = 0.8    # above this, cold and age cannot be told apart
+MATERIAL_PCT = 1.0          # a change smaller than this is not worth a verdict
+STABLE_CI_PCT = 3.0         # an interval inside +/- this is tight enough
+PATTERN_PCT = 1.5           # capacity and range differ when this far apart
+MIN_ODO_SPAN_MI = 1000.0
+LAG_WEEKS = 5               # window for a pack that follows the season slowly
+WARM_AGAIN_F = 5.0          # how close to the first weeks counts as warm again
+COLD_BELOW_F = 55.0         # threshold for a pack that only minds real cold
+
+EXPORT_SCHEMA = 1
+EXPORT_FIELDS = ("week_start", "odometer_bucket_mi", "capacity_kwh_median",
+                 "implied_range_mi_median", "ambient_temp_f_median",
+                 "n_samples")
+MODELS = ("R1S", "R1T", "R2")
+
+# Two-sided 95% Student t by degrees of freedom.
+_T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+        2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086)
+
+
+# ------------------------------------------------------------- aggregation
+
+def _positive(value) -> bool:
+    return (isinstance(value, (int, float)) and math.isfinite(value)
+            and value > 0)
+
+
+def usable_samples(snaps: list[dict], temp_at=None) -> list[dict]:
+    """Readings worth using, oldest first, each marked settled or not.
+
+    Expects snaps without glitches (readings.drop_glitches). While the car
+    sleeps, every poll returns the same cached reading; only the first counts.
+    temp_at(snap) supplies the outside temperature of the ones that do.
+    """
+    out = []
+    last_key = online_before = woke = None
+    for s in snaps:
+        online = s.get("cloud_online")
+        if online == 1 and online_before == 0:
+            woke = s["ts"]
+        elif online == 0:
+            woke = None
+        if online is not None:
+            online_before = online
+        if not _positive(s.get("capacity_kwh")):
+            continue
+        sync = s.get("cloud_sync_ts")
+        key = (sync, s.get("soc"), s["capacity_kwh"], s.get("range_mi"))
+        if sync is not None and key == last_key:
+            continue
+        last_key = key
+        soc, rng, odo = s.get("soc"), s.get("range_mi"), s.get("odometer")
+        out.append({
+            "ts": s["ts"],
+            "capacity": s["capacity_kwh"],
+            "range": (rng / soc * 100 if _positive(rng) and _positive(soc)
+                      and soc >= MIN_RANGE_SOC else None),
+            "odo_mi": (odo * ODOMETER_METERS_PER_UNIT / 1609.344
+                       if _positive(odo) else None),
+            "settled": (s.get("charger_state") not in CHARGING_STATES
+                        and (woke is None or s["ts"] - woke >= WAKE_SETTLE_S)),
+            "temp_f": temp_at(s) if temp_at else s.get("temp_f"),
+        })
+    return out
+
+
+def _median_of(rows, key):
+    values = [r[key] for r in rows if r.get(key) is not None]
+    return median(values) if values else None
+
+
+def _last_of(rows, key):
+    return next((r[key] for r in reversed(rows) if r.get(key) is not None),
+                None)
+
+
+def daily(samples: list[dict], tz=LOCAL_TZ) -> list[dict]:
+    """Median per local day, from settled readings when the day has any."""
+    by_day = defaultdict(list)
+    for s in samples:
+        by_day[datetime.fromtimestamp(s["ts"], tz).date()].append(s)
+    out = []
+    for day in sorted(by_day):
+        rows = by_day[day]
+        settled = [s for s in rows if s["settled"]]
+        # Range and capacity fall back separately: a day's only settled
+        # readings can all be below MIN_RANGE_SOC.
+        rng = _median_of(settled, "range")
+        out.append({
+            "day": day,
+            "capacity": _median_of(settled or rows, "capacity"),
+            "range": rng if rng is not None else _median_of(rows, "range"),
+            "temp_f": _median_of(settled or rows, "temp_f"),
+            "odo_mi": _last_of(rows, "odo_mi"),
+            "n": len(settled or rows),
+        })
+    return out
+
+
+def weekly(days: list[dict]) -> list[dict]:
+    """Median of the daily medians per week, keyed by its Monday."""
+    by_week = defaultdict(list)
+    for d in days:
+        by_week[d["day"] - timedelta(days=d["day"].weekday())].append(d)
+    return [{
+        "week": week,
+        "capacity": _median_of(rows, "capacity"),
+        "range": _median_of(rows, "range"),
+        "temp_f": _median_of(rows, "temp_f"),
+        "odo_mi": _last_of(rows, "odo_mi"),
+        "n": sum(r["n"] for r in rows),
+    } for week, rows in sorted(by_week.items())]
+
+
+# --------------------------------------------------------------- the model
+
+def _t95(df: float) -> float:
+    df = max(1, int(df))
+    return _T95[df - 1] if df <= len(_T95) else 1.96 + 2.5 / df
+
+
+def correlation(xs, ys) -> float:
+    mx, my = mean(xs), mean(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    if sxx <= 0 or syy <= 0:
+        return 0.0
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / math.sqrt(sxx * syy)
+
+
+def fit(xs, ys, temps=None) -> dict | None:
+    """Least squares y = a + slope * x (+ temp * temperature).
+
+    Returns {"slope": (value, low, high), "temp": the same or None}, with
+    95% intervals, or None when the data cannot support the fit. Weekly
+    values drift rather than scatter, so neighbours are not independent:
+    the intervals are widened by the residuals' lag-1 autocorrelation.
+    """
+    n, k = len(xs), 2 if temps is None else 3
+    if n < k + 2:
+        return None
+    mx, my = mean(xs), mean(ys)
+    dx, dy = [x - mx for x in xs], [y - my for y in ys]
+    sxx = sum(x * x for x in dx)
+    sxy = sum(x * y for x, y in zip(dx, dy))
+    if sxx <= 0:
+        return None
+    if temps is None:
+        slope, coef = sxy / sxx, None
+        resid = [y - slope * x for x, y in zip(dx, dy)]
+        inverse = (1 / sxx, None)
+    else:
+        mt = mean(temps)
+        dt = [t - mt for t in temps]
+        stt = sum(t * t for t in dt)
+        sxt = sum(x * t for x, t in zip(dx, dt))
+        sty = sum(t * y for t, y in zip(dt, dy))
+        det = sxx * stt - sxt * sxt
+        if det <= 1e-9 * sxx * stt or stt <= 0:
+            return None
+        slope = (stt * sxy - sxt * sty) / det
+        coef = (sxx * sty - sxt * sxy) / det
+        resid = [y - slope * x - coef * t for x, t, y in zip(dx, dt, dy)]
+        inverse = (stt / det, sxx / det)
+    rss = sum(r * r for r in resid)
+    rho = (sum(a * b for a, b in zip(resid, resid[1:])) / rss
+           if rss > 1e-12 else 0.0)
+    # Short series understate autocorrelation; the second term corrects it.
+    rho = min(0.9, max(0.0, rho + (1 + 3 * rho) / n)) if rss > 1e-12 else 0.0
+    widen = (1 + rho) / (1 - rho)
+    margin = _t95(n / widen - k)
+
+    def interval(value, inv):
+        half = margin * math.sqrt(rss / (n - k) * inv * widen)
+        return (value, value - half, value + half)
+
+    return {"slope": interval(slope, inverse[0]),
+            "temp": None if coef is None else interval(coef, inverse[1]),
+            "rss": rss}
+
+
+def temp_forms(temps: list[float]) -> dict[str, list[float]]:
+    """Reasonable ways cold could act on the estimate, week by week.
+
+    "same_week" is the plain temperature. "lagged" averages the last few
+    weeks, for an estimate that trails the season. "threshold" only counts
+    degrees below COLD_BELOW_F. Assuming the wrong one leaves a leftover
+    slope that looks just like wear, so a loss has to survive all of them.
+    """
+    return {
+        "same_week": temps,
+        "lagged": [mean(temps[max(0, i + 1 - LAG_WEEKS):i + 1])
+                   for i in range(len(temps))],
+        "threshold": [min(t, COLD_BELOW_F) for t in temps],
+    }
+
+
+def fit_forms(xs, ys, temps) -> tuple[str | None, dict[str, dict]]:
+    """(best-fitting form, every form's fit) for temp_forms()."""
+    fits = {}
+    for name, values in temp_forms(temps).items():
+        # A form that barely varies, or runs in step with time, says nothing.
+        if (max(values) - min(values) < MIN_TEMP_SPREAD_F / 2
+                or abs(correlation(xs, values)) > MAX_TIME_TEMP_CORR):
+            continue
+        model = fit(xs, ys, values)
+        if model:
+            fits[name] = model
+    best = min(fits, key=lambda name: fits[name]["rss"]) if fits else None
+    return best, fits
+
+
+def _scaled(triple, factor):
+    return tuple(v * factor for v in triple) if triple else None
+
+
+def _rate(result, baseline):
+    """A fitted slope as kWh and % of baseline: {"kwh": .., "pct": ..}."""
+    if not result:
+        return None
+    return {"kwh": result["slope"],
+            "pct": _scaled(result["slope"], 100 / baseline)}
+
+
+# ----------------------------------------------------------------- verdict
+
+def _compare(capacity_pct, range_pct) -> str | None:
+    if range_pct is None:
+        return None
+    if range_pct - capacity_pct <= -PATTERN_PCT:
+        return "range_only" if capacity_pct > -PATTERN_PCT else "range_more"
+    if capacity_pct - range_pct <= -PATTERN_PCT:
+        return "capacity_only" if range_pct > -PATTERN_PCT else "capacity_more"
+    if capacity_pct <= -PATTERN_PCT and range_pct <= -PATTERN_PCT:
+        return "together"
+    return "steady"
+
+
+def _coupled(weeks) -> bool:
+    """True when range simply mirrors capacity, so it adds no evidence."""
+    both = [w for w in weeks if w["range"] is not None]
+    if len(both) < 4:
+        return False
+    caps = [w["capacity"] for w in both]
+    ratios = [w["range"] / w["capacity"] for w in both]
+    return (pstdev(ratios) / mean(ratios) < 0.005
+            and pstdev(caps) / mean(caps) > 0.005)
+
+
+def _judge(r: dict) -> tuple[str, str]:
+    """(verdict, reason) from the figures analyze() has collected."""
+    if r["span_days"] < MIN_SPAN_DAYS:
+        return "insufficient", "short"
+    if r["n_weeks"] < MIN_WEEKS:
+        return "insufficient", "few_weeks"
+    if r["temp_weeks"] < max(MIN_WEEKS, MIN_TEMP_COVERAGE * r["n_weeks"]):
+        return "insufficient", "no_temps"
+    if r["temp_spread_f"] < MIN_TEMP_SPREAD_F:
+        if r["span_days"] < FULL_YEAR_DAYS:
+            return "insufficient", "no_spread"
+        trend, temp = r["raw"], None
+    elif not r["adjusted"]:
+        return "inconclusive", "confounded"
+    else:
+        trend, temp = r["adjusted"], r["temp_effect"]
+    if not trend:
+        return "inconclusive", "wide"
+    value, low, high = trend["pct"]
+    if high < 0 and value <= -MATERIAL_PCT:
+        if not temp:
+            return "loss", "raw"
+        if r["span_days"] < FULL_YEAR_DAYS and not r["warm_again"]:
+            return "inconclusive", "still_cold"
+        if not r["forms_agree"]:
+            return "inconclusive", "depends"
+        return "loss", "adjusted"
+    if (temp and temp[1] > 0 and value > -2 * MATERIAL_PCT
+            and r["temp_swing_pct"] >= MATERIAL_PCT):
+        return "seasonal", "tracks_temp"
+    if value > -MATERIAL_PCT and low > -STABLE_CI_PCT and high < STABLE_CI_PCT:
+        return "stable", "flat"
+    return "inconclusive", "wide"
+
+
+def _confidence(r: dict) -> str | None:
+    if r["verdict"] in ("insufficient", "inconclusive"):
+        return None
+    level = (0 if r["span_days"] < 180 else
+             1 if r["span_days"] < FULL_YEAR_DAYS else 2)
+    trend = r["adjusted"] or r["raw"]
+    if (trend["pct"][2] - trend["pct"][1] > 2 * STABLE_CI_PCT
+            or r["temp_weeks"] < 0.8 * r["n_weeks"]):
+        level = max(0, level - 1)
+    return ("low", "medium", "high")[level]
+
+
+def analyze(samples: list[dict], tz=LOCAL_TZ) -> dict | None:
+    """The full report from usable_samples(), or None without any data."""
+    days = daily(samples, tz)
+    return analyze_days(days) if days else None
+
+
+def analyze_days(days: list[dict]) -> dict:
+    """The report from daily medians (see daily() for their shape)."""
+    weeks = weekly(days)
+    first, last = days[:BASELINE_DAYS], days[-BASELINE_DAYS:]
+    base = mean(d["capacity"] for d in first)
+    now = _median_of(last, "capacity")
+    base_ranges = [d["range"] for d in first if d["range"] is not None]
+    base_range = mean(base_ranges) if base_ranges else None
+    now_range = _median_of(last, "range")
+    change = 100 * (now / base - 1)
+    range_change = (100 * (now_range / base_range - 1)
+                    if base_range and now_range else None)
+
+    def years(w):
+        return (w["week"] - weeks[0]["week"]).days / 365.25
+
+    known = [w for w in weeks if w["temp_f"] is not None]
+    temps = [w["temp_f"] for w in known]
+    r = {
+        "first_day": days[0]["day"], "last_day": days[-1]["day"],
+        "span_days": (days[-1]["day"] - days[0]["day"]).days + 1,
+        "n_days": len(days), "n_weeks": len(weeks),
+        "baseline_kwh": base, "now_kwh": now, "change_pct": change,
+        "baseline_range_mi": base_range, "now_range_mi": now_range,
+        "range_change_pct": range_change,
+        "pattern": _compare(change, range_change),
+        "coupled": _coupled(weeks),
+        "temp_weeks": len(known),
+        "temp_spread_f": max(temps) - min(temps) if temps else 0.0,
+        "raw": _rate(fit([years(w) for w in weeks],
+                         [w["capacity"] for w in weeks]), base),
+        "adjusted": None, "temp_effect": None, "temp_form": None,
+        "temp_swing_pct": 0.0, "forms_agree": False, "per_10k_mi": None,
+        # A loss only counts once it has been as warm as when tracking began:
+        # capacity that is down in the cold may simply come back.
+        "warm_again": bool(temps) and (mean(temps[-LAG_WEEKS:])
+                                       >= mean(temps[:LAG_WEEKS]) - WARM_AGAIN_F),
+        "weeks": weeks,
+    }
+    # Temperature only enters the fit when it varied enough, over enough of
+    # the weeks, to be measurable.
+    use_temp = (len(known) >= max(MIN_WEEKS, MIN_TEMP_COVERAGE * len(weeks))
+                and r["temp_spread_f"] >= MIN_TEMP_SPREAD_F)
+    if use_temp:
+        best, fits = fit_forms([years(w) for w in known],
+                               [w["capacity"] for w in known], temps)
+        if best:
+            values = temp_forms(temps)[best]
+            r["temp_form"] = best
+            r["adjusted"] = _rate(fits[best], base)
+            r["temp_effect"] = fits[best]["temp"]
+            r["temp_swing_pct"] = (fits[best]["temp"][0] * 100 / base
+                                   * (max(values) - min(values)))
+            # Every form must be testable and still show the loss.
+            r["forms_agree"] = (len(fits) == len(temp_forms(temps)) and all(
+                f["slope"][2] < 0 and f["slope"][0] / base * 100 <= -MATERIAL_PCT
+                for f in fits.values()))
+    r["verdict"], r["reason"] = _judge(r)
+    r["confidence"] = _confidence(r)
+    if r["verdict"] != "insufficient":
+        r["per_10k_mi"] = _mileage(weeks, base, use_temp)
+    return r
+
+
+def _mileage(weeks, base, use_temp):
+    rows = [w for w in weeks if w["odo_mi"] is not None
+            and (w["temp_f"] is not None or not use_temp)]
+    if len(rows) < MIN_WEEKS:
+        return None
+    miles = [w["odo_mi"] / 10_000 for w in rows]
+    if (max(miles) - min(miles)) * 10_000 < MIN_ODO_SPAN_MI:
+        return None
+    caps = [w["capacity"] for w in rows]
+    if not use_temp:
+        return _rate(fit(miles, caps), base)
+    best, fits = fit_forms(miles, caps, [w["temp_f"] for w in rows])
+    return _rate(fits[best], base) if best else None
+
+
+def adjusted_series(r: dict) -> list[tuple[date, float, float]]:
+    """(week, raw, adjusted) capacity, 100 = first-week baseline.
+
+    Adjusted is what the car would have reported at the temperature of the
+    first week. Empty unless temperature and time can be told apart.
+    """
+    if not r["temp_effect"]:
+        return []
+    known = [w for w in r["weeks"] if w["temp_f"] is not None]
+    temps = temp_forms([w["temp_f"] for w in known])[r["temp_form"]]
+    coef, scale = r["temp_effect"][0], 100 / r["baseline_kwh"]
+    return [(w["week"], w["capacity"] * scale,
+             (w["capacity"] - coef * (t - temps[0])) * scale)
+            for w, t in zip(known, temps)]
+
+
+# ----------------------------------------------------------- plain English
+
+def headline(r: dict) -> str:
+    return {
+        "insufficient": "Not enough data yet",
+        "inconclusive": "Too early to separate cold from wear",
+        "seasonal": "Consistent with cold weather",
+        "loss": ("Possible real capacity loss" if r["confidence"] == "low"
+                 else "Likely real capacity loss"),
+        "stable": "Stable",
+    }[r["verdict"]]
+
+
+def show_rates(r: dict) -> bool:
+    """Yearly rates from a few weeks are noise scaled up, so hide them."""
+    return r["span_days"] >= MIN_SPAN_DAYS and r["n_weeks"] >= MIN_WEEKS
+
+
+def fmt_rate(rate: dict | None) -> str:
+    """"-1.2% (-2.0 to -0.4)", or "-" when there is no rate."""
+    if not rate:
+        return "-"
+    value, low, high = rate["pct"]
+    return f"{value:+.1f}% ({low:+.1f} to {high:+.1f})"
+
+
+def explain(r: dict) -> list[str]:
+    """The verdict in a few plain sentences."""
+    reasons = {
+        "short": (f"There are {r['span_days']} days of data so far. A trend "
+                  f"needs at least {MIN_SPAN_DAYS}: over a few weeks, normal "
+                  "movement in the car's estimate looks like loss."),
+        "few_weeks": (f"Only {r['n_weeks']} weeks have usable readings; a "
+                      f"trend needs at least {MIN_WEEKS}."),
+        "no_temps": (f"Outside temperature is known for {r['temp_weeks']} of "
+                     f"{r['n_weeks']} weeks, too few to rule cold weather in "
+                     "or out."),
+        "no_spread": ("Weekly temperatures varied by only "
+                      f"{r['temp_spread_f']:.0f}\u00b0F, too little to measure "
+                      "what cold does to this pack."),
+        "confounded": ("The weather changed steadily in one direction over "
+                       "the whole period, so cold and age would look the same "
+                       "in this data. Warmer weeks will separate them."),
+        "still_cold": ("The estimate has fallen by more than this simple model "
+                       "puts down to cold, but recent weeks are still colder "
+                       "than when tracking started. If capacity comes back with "
+                       "the warmth, it was not wear."),
+        "depends": ("The estimate is falling, but whether cold explains it "
+                    "depends on how quickly and how strongly cold acts on this "
+                    "pack, which the data cannot settle yet."),
+        "wide": ("The adjusted trend is still too uncertain to call either "
+                 "way."),
+        "tracks_temp": ("The car's capacity estimate falls when it is colder, "
+                        "and after allowing for that there is no clear loss "
+                        "over time."),
+        "adjusted": ("The car's capacity estimate is still falling after "
+                     "allowing for temperature."),
+        "raw": ("The car's capacity estimate is falling, and temperatures "
+                "varied too little to explain it."),
+        "flat": "The car's capacity estimate shows no meaningful loss.",
+    }
+    out = [reasons[r["reason"]]]
+    if r["verdict"] in ("seasonal", "stable"):
+        low = (r["adjusted"] or r["raw"])["pct"][1]
+        if low <= -MATERIAL_PCT:
+            out.append(f"A real loss of up to {-low:.1f}% a year cannot be "
+                       "ruled out.")
+    pattern = {
+        "range_only": ("Implied range fell but capacity did not, which points "
+                       "to the car's efficiency guess, not the pack."),
+        "range_more": ("Implied range fell more than capacity, so part of the "
+                       "range drop is the car's efficiency guess."),
+        "capacity_only": ("Capacity fell but implied range did not, which "
+                          "suggests the car revised its estimate."),
+        "capacity_more": ("Capacity fell more than implied range, so the car "
+                          "may have revised its estimate."),
+    }.get(r["pattern"])
+    if pattern:
+        out.append(pattern)
+    elif r["coupled"]:
+        out.append("Implied range mirrors capacity almost exactly, so the car "
+                   "probably works it out from the same estimate. It does not "
+                   "confirm a loss.")
+    if r["span_days"] < FULL_YEAR_DAYS:
+        out.append("This is less than a full year of data, so check again "
+                   "next spring: loss from cold comes back as it warms up, "
+                   "wear does not.")
+    return out
+
+
+def text_report(r: dict | None) -> str:
+    if r is None:
+        return "Battery health: no capacity readings yet."
+    lines = [f"Battery health: {headline(r)}"
+             + (f" ({r['confidence']} confidence)" if r["confidence"] else ""),
+             f"Data: {r['first_day']} to {r['last_day']}, {r['n_days']} days "
+             f"with readings, temperature for {r['temp_weeks']} of "
+             f"{r['n_weeks']} weeks",
+             f"Capacity: {r['now_kwh']:.1f} kWh over the last week of data, "
+             f"{r['change_pct']:+.1f}% vs {r['baseline_kwh']:.1f} at the start"]
+    if r["range_change_pct"] is not None:
+        lines.append(f"Implied full range: {r['now_range_mi']:.0f} mi, "
+                     f"{r['range_change_pct']:+.1f}% vs "
+                     f"{r['baseline_range_mi']:.0f} at the start")
+    if show_rates(r):
+        for label, rate in (("Raw trend", r["raw"]),
+                            ("Temperature-adjusted", r["adjusted"])):
+            if rate:
+                value, low, high = rate["kwh"]
+                lines.append(f"{label}: {fmt_rate(rate)} a year; "
+                             f"{value:+.2f} kWh ({low:+.2f} to {high:+.2f})")
+        if r["per_10k_mi"]:
+            lines.append(f"Per 10,000 miles: {fmt_rate(r['per_10k_mi'])}")
+    return "\n".join(lines + [""] + explain(r))
+
+
+# ------------------------------------------------------------------ export
+
+def export_data(weeks: list[dict], model: str = "") -> dict:
+    """Anonymized weekly data, built from an explicit list of fields so
+    nothing else about the car or its owner can slip in."""
+    def rounded(value, digits):
+        return None if value is None else round(value, digits)
+
+    return {
+        "schema": EXPORT_SCHEMA,
+        "model": model if model in MODELS else "unknown",
+        "pack": None,
+        "trim": None,
+        "weeks": [dict(zip(EXPORT_FIELDS, (
+            w["week"].isoformat(),
+            None if w["odo_mi"] is None else int(w["odo_mi"] // 1000) * 1000,
+            rounded(w["capacity"], 1),
+            rounded(w["range"], 0),
+            None if w["temp_f"] is None else 5 * round(w["temp_f"] / 5),
+            w["n"]))) for w in weeks],
+    }
+
+
+def export_csv(data: dict) -> str:
+    out = io.StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(("model", "pack", "trim") + EXPORT_FIELDS)
+    for w in data["weeks"]:
+        writer.writerow([data["model"], data["pack"], data["trim"]]
+                        + [w[f] for f in EXPORT_FIELDS])
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------- database
+
+SNAPSHOT_COLUMNS = ("ts, soc, capacity_kwh, range_mi, charger_state, odometer,"
+                    " cloud_online, cloud_sync_ts, lat, lon")
+
+
+def load(con, snapshots: list[dict] | None = None) -> list[dict]:
+    """usable_samples() from the database, with temperatures joined.
+
+    snapshots, when given, are SNAPSHOT_COLUMNS rows oldest first with
+    glitches already dropped, so a caller that has them saves a second read.
+    """
+    if snapshots is None:
+        names = [c.strip() for c in SNAPSHOT_COLUMNS.split(",")]
+        snapshots = drop_glitches([dict(zip(names, row)) for row in con.execute(
+            f"SELECT {SNAPSHOT_COLUMNS} FROM snapshots ORDER BY ts")])
+    cells = defaultdict(list)
+    for day, hour, lat, lon, temp in con.execute(
+            "SELECT day, hour, lat_r, lon_r, temp_f FROM weather_cache"
+            " WHERE temp_f IS NOT NULL"):
+        cells[day, hour].append((lat, lon, temp))
+    trips = [tuple(row) for row in con.execute(
+        "SELECT start_ts, temp_f FROM trips WHERE temp_f IS NOT NULL"
+        " ORDER BY start_ts")]
+    starts = [t[0] for t in trips]
+    return usable_samples(
+        snapshots, lambda s: _temp_at(s, cells, trips, starts))
+
+
+def _temp_at(s, cells, trips, starts):
+    if s.get("lat") is not None and s.get("lon") is not None:
+        local = datetime.fromtimestamp(s["ts"], LOCAL_TZ)
+        near = min(((max(abs(lat - s["lat"]), abs(lon - s["lon"])), temp)
+                    for lat, lon, temp in
+                    cells.get((local.strftime("%Y-%m-%d"), local.hour), ())),
+                   default=None)
+        if near and near[0] <= CELL_REACH_DEG:
+            return near[1]
+    i = bisect_left(starts, s["ts"])
+    near = min(((abs(ts - s["ts"]), temp) for ts, temp in trips[max(0, i - 1):i + 1]),
+               default=None)
+    return near[1] if near and near[0] <= TRIP_TEMP_REACH_S else None
+
+
+def _read_only(path):
+    return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro",
+                           uri=True, timeout=30)
+
+
+def export_from_db(path, model: str = VEHICLE_MODEL) -> dict:
+    with closing(_read_only(path)) as con:
+        return export_data(weekly(daily(load(con))), model)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description="Battery health report")
+    p.add_argument("--export", choices=("csv", "json"),
+                   help="print anonymized weekly data instead of the report")
+    p.add_argument("--out", type=Path, help="write to this file")
+    args = p.parse_args(argv)
+    try:
+        if args.export:
+            data = export_from_db(DB_PATH)
+            text = (export_csv(data) if args.export == "csv"
+                    else json.dumps(data, indent=2) + "\n")
+        else:
+            with closing(_read_only(DB_PATH)) as con:
+                text = text_report(analyze(load(con))) + "\n"
+    except sqlite3.Error as exc:
+        print(f"Could not read the Wattson database: {exc}", file=sys.stderr)
+        return 1
+    if args.out:
+        with args.out.open("w", encoding="utf-8", newline="") as f:
+            f.write(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

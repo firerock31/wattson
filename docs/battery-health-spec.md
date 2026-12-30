@@ -56,6 +56,11 @@ Three consequences:
    `capacity = a + b * years + c * temperature`. `b` is the
    temperature-adjusted trend. The raw trend is the same fit without
    temperature. 95% intervals are widened for week-to-week autocorrelation.
+   Nobody outside Rivian knows how the estimate reacts to cold, and assuming
+   the wrong reaction leaves a leftover slope that looks just like wear. So
+   the fit runs three times: with the same week's temperature, with the mean
+   of the last five weeks (a pack that trails the season), and counting only
+   degrees below 55°F. The best fit is shown; a loss must appear in all three.
    Rates are given in kWh and as a percentage of the first-week baseline.
 6. **Mileage.** The same fit against odometer per 10,000 miles, once 1,000
    miles are covered. Time and miles rise together, so this is another view of
@@ -69,9 +74,9 @@ single reading can sit a percent or more away from it.
 | Verdict | When |
 | --- | --- |
 | Not enough data yet | Under 90 days or 8 weeks; or temperature known for too few weeks; or it varied under 15°F with less than a year of data |
-| Too early to separate cold from wear | Time and temperature moved together (correlation above 0.8), or the interval is too wide |
+| Too early to separate cold from wear | Time and temperature moved together (correlation above 0.8); or the interval is too wide; or there is a loss but the three fits disagree, or there is under a year of data and the last five weeks are more than 5°F colder than the first five |
 | Consistent with cold weather | Capacity clearly follows temperature and no clear loss is left after adjusting |
-| Possible / Likely real capacity loss | The adjusted interval is entirely below zero and the loss is at least 1% a year. "Possible" while confidence is low |
+| Possible / Likely real capacity loss | In all three fits the interval is entirely below zero and the loss is at least 1% a year. "Possible" while confidence is low |
 | Stable | The adjusted trend is above -1% a year, with an interval within 3% either way |
 
 After a full year with under 15°F of variation, temperature cannot explain a
@@ -79,8 +84,25 @@ change, so the raw trend is judged instead.
 
 Confidence follows the span: low under 180 days, medium under a year, high
 after that, and one step lower when the interval is wide or temperatures are
-patchy. With less than a year, every verdict says to check again in spring:
+patchy. With less than a year, every verdict says to check again next spring:
 seasonal loss comes back, wear does not.
+
+### How often it is wrong
+
+From 300 simulated packs per case (20°F seasonal swing either way, noisy
+weather and estimates):
+
+| Simulated pack | Result |
+| --- | --- |
+| Healthy, reacts to cold at once or only to real cold | Called a loss in at most 1% of runs |
+| Healthy, no reaction to cold | Called a loss in at most 2% |
+| Healthy, trails the weather by two weeks | Called a loss in at most 5%, worst near 210 days |
+| Losing 3% a year, 200 days | Found in 17-80%, otherwise mostly "too early" |
+| Losing 3% a year, 400 days | Found in 31-100% |
+
+The low ends are estimates that wander for weeks at a time. The rules lean
+towards "too early" on purpose. These figures describe the simulation, not
+real packs.
 
 Capacity and range are also compared: both falling, only range falling
 (points to the car's efficiency guess), or only capacity falling.
