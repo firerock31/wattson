@@ -1,0 +1,395 @@
+"""Battery health: the verdict on synthetic packs, the anonymized export,
+its login, the dashboard card, and weather for days without a drive."""
+from contextlib import closing, redirect_stdout
+import csv
+from datetime import date, datetime, timedelta
+import io
+import json
+import math
+import os
+from pathlib import Path
+import random
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+
+import api
+import battery_health as bh
+import db
+import report
+import weather
+from config import LOCAL_TZ
+from dashboard_auth import DashboardAuth
+from studio import export as studio_export
+
+START = date(2026, 10, 9)
+KWH = 90.4
+
+
+def season(day, warm=80.0, cold=40.0):
+    """Outside temperature: coldest around January 20."""
+    turn = math.cos(2 * math.pi * (day.timetuple().tm_yday - 20) / 365)
+    return (warm + cold) / 2 - (warm - cold) / 2 * turn
+
+
+def pack_days(n, loss_pct=0.0, cold_kwh=0.0, lag_days=0, range_loss_pct=0.0,
+              temps=season, seed=1):
+    """Daily medians of a pack losing loss_pct a year, that also reads
+    cold_kwh lower per degree below 70, trailing the weather by lag_days."""
+    rng, felt, weather_noise, out = random.Random(seed), None, 0.0, []
+    for i in range(n):
+        day = START + timedelta(days=i)
+        weather_noise = 0.8 * weather_noise + rng.gauss(0, 3)
+        temp = temps(day) + weather_noise
+        felt = temp if felt is None or not lag_days else (
+            felt + (temp - felt) / lag_days)
+        cap = (KWH * (1 - loss_pct / 100 * i / 365)
+               - cold_kwh * (70 - felt) + rng.gauss(0, 0.3))
+        out.append({"day": day, "capacity": cap,
+                    "range": cap * 3.6 * (1 - range_loss_pct / 100 * i / 365),
+                    "temp_f": temp, "odo_mi": 100.0 + 35 * i, "n": 20})
+    return out
+
+
+def snap(ts, **over):
+    return {"ts": ts, "soc": 60.0, "capacity_kwh": KWH, "range_mi": 195.0,
+            "charger_state": None, "odometer": None, "cloud_online": 1,
+            "cloud_sync_ts": ts, **over}
+
+
+class VerdictTests(unittest.TestCase):
+    def test_cold_dip_that_recovers_is_seasonal(self):
+        r = bh.analyze_days(pack_days(300, cold_kwh=0.06))
+        self.assertEqual(r["verdict"], "seasonal")
+        self.assertGreater(r["temp_effect"][1], 0)
+        self.assertEqual(r["confidence"], "medium")
+        self.assertIn("spring", " ".join(bh.explain(r)))
+
+    def test_steady_decline_across_temperatures_is_a_loss(self):
+        r = bh.analyze_days(pack_days(400, loss_pct=4, cold_kwh=0.03))
+        self.assertEqual(r["verdict"], "loss")
+        self.assertEqual(bh.headline(r), "Likely real capacity loss")
+        value, low, high = r["adjusted"]["pct"]
+        self.assertTrue(low < -4 < high, (low, high))
+        self.assertAlmostEqual(r["adjusted"]["kwh"][0],
+                               value * r["baseline_kwh"] / 100)
+        self.assertLess(r["per_10k_mi"]["pct"][2], 0)
+        self.assertNotIn("spring", " ".join(bh.explain(r)))
+
+    def test_steady_pack_is_stable(self):
+        self.assertEqual(bh.analyze_days(pack_days(400))["verdict"], "stable")
+
+    def test_under_90_days_is_insufficient_and_hides_yearly_rates(self):
+        r = bh.analyze_days(pack_days(82, loss_pct=10))
+        self.assertEqual((r["verdict"], r["reason"]), ("insufficient", "short"))
+        self.assertIsNone(r["confidence"])
+        self.assertNotIn("a year", bh.text_report(r))
+
+    def test_no_temperature_spread_or_no_temperatures_is_insufficient(self):
+        flat = pack_days(150, loss_pct=5)
+        for d in flat:
+            d["temp_f"] = 70.0
+        self.assertEqual(bh.analyze_days(flat)["reason"], "no_spread")
+        for d in flat:
+            d["temp_f"] = None
+        self.assertEqual(bh.analyze_days(flat)["reason"], "no_temps")
+
+    def test_autumn_only_decline_cannot_be_blamed_on_either(self):
+        r = bh.analyze_days(pack_days(
+            100, loss_pct=8, temps=lambda d: 80 - (d - START).days * 0.5))
+        self.assertEqual((r["verdict"], r["reason"]),
+                         ("inconclusive", "confounded"))
+
+    def test_loss_is_not_claimed_while_it_is_still_colder_than_the_start(self):
+        # Falls faster than its cold response, but spring has not come yet.
+        def temps(day):
+            i = (day - START).days
+            return 80 - 40 * math.sin(math.pi * min(i, 110) / 160)
+        r = bh.analyze_days(pack_days(130, loss_pct=12, temps=temps))
+        self.assertNotEqual(r["verdict"], "loss")
+        self.assertFalse(r["warm_again"])
+
+    def test_pack_that_trails_the_weather_is_rarely_called_a_loss(self):
+        # Two weeks behind the season looks like a leftover slope. A single
+        # same-week temperature model gets about half of these wrong.
+        for n in (180, 240, 300):
+            wrong = sum(bh.analyze_days(pack_days(
+                n, cold_kwh=0.06, lag_days=14, seed=s))["verdict"] == "loss"
+                for s in range(40))
+            self.assertLessEqual(wrong, 4, f"{n} days")
+
+    def test_range_falling_alone_is_not_the_pack(self):
+        r = bh.analyze_days(pack_days(400, range_loss_pct=6))
+        self.assertEqual(r["pattern"], "range_only")
+        self.assertEqual(r["verdict"], "stable")
+        self.assertIn("not the pack", " ".join(bh.explain(r)))
+
+    def test_range_that_mirrors_capacity_does_not_confirm_a_loss(self):
+        r = bh.analyze_days(pack_days(400, loss_pct=4))
+        self.assertEqual(r["pattern"], "together")
+        self.assertIn("does not confirm", " ".join(bh.explain(r)))
+
+
+class AggregationTests(unittest.TestCase):
+    T0 = int(datetime(2026, 11, 2, 12, tzinfo=LOCAL_TZ).timestamp())
+
+    def test_bad_capacity_and_repeated_cached_readings_are_dropped(self):
+        T0 = self.T0
+        rows = [snap(T0), snap(T0 + 60, cloud_sync_ts=T0),
+                snap(T0 + 120, capacity_kwh=0), snap(T0 + 180, capacity_kwh=None),
+                snap(T0 + 240)]
+        self.assertEqual([s["ts"] for s in bh.usable_samples(rows)],
+                         [T0, T0 + 240])
+
+    def test_low_battery_gives_no_implied_range(self):
+        low, ok = bh.usable_samples([snap(self.T0, soc=19.9),
+                                     snap(self.T0 + 60, soc=20.0)])
+        self.assertIsNone(low["range"])
+        self.assertAlmostEqual(ok["range"], 975)
+
+    def test_settled_readings_win_over_charging_and_just_woken(self):
+        T0 = self.T0
+        rows = [snap(T0, cloud_online=0),
+                snap(T0 + 60, capacity_kwh=80.0),                 # just woke
+                snap(T0 + 900, capacity_kwh=90.0),
+                snap(T0 + 1000, capacity_kwh=99.0, charger_state="charging_active"),
+                snap(T0 + 1100, capacity_kwh=99.0, charger_state="charging_active")]
+        day, = bh.daily(bh.usable_samples(rows[1:]))
+        self.assertEqual(day["capacity"], 85.0)  # no wake seen: both count
+        samples = bh.usable_samples(rows)
+        self.assertEqual([s["settled"] for s in samples],
+                         [True, False, True, False, False])
+        only_charging, = bh.daily(bh.usable_samples(rows[3:]))
+        self.assertEqual(only_charging["capacity"], 99.0)
+
+    def test_a_busy_day_does_not_outweigh_the_rest_of_the_week(self):
+        monday = date(2026, 11, 2)
+        days = [{"day": monday + timedelta(days=i), "capacity": c, "range": None,
+                 "temp_f": None, "odo_mi": None, "n": n}
+                for i, (c, n) in enumerate([(80.0, 500), (90.0, 2), (90.2, 2)])]
+        week, = bh.weekly(days)
+        self.assertEqual((week["week"], week["capacity"], week["n"]),
+                         (monday, 90.0, 504))
+
+
+class DatabaseCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.database = self.root / "tracker.db"
+        self.page = self.root / "www" / "rivian-dashboard.html"
+        for target, value in [
+            ("db.DB_PATH", self.database),
+            ("api.DB_PATH", self.database),
+            ("battery_health.DB_PATH", self.database),
+            ("api.VEHICLE_MODEL", "R2"),
+            ("api.auth", DashboardAuth(None, lambda: 1700000000)),
+            ("report.REPORT_PATH", self.page),
+            ("report.TOKENS_PATH", self.root / "missing-tokens"),
+            ("studio.export.write_maps", lambda *args: None),
+        ]:
+            patcher = mock.patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict("os.environ", {"WATTSON_GAS_PRICE": "4.50"})
+        env.start()
+        self.addCleanup(env.stop)
+        db.init()
+        self.client = api.app.test_client()
+
+    def seed(self, n, weather_cached=True, **pack):
+        """Four readings a day of a synthetic pack, with private-looking
+        values in every column that could leak."""
+        with db.connect() as con:
+            for d in pack_days(n, **pack):
+                day = d["day"]
+                for hour in (3, 9, 15, 21):
+                    ts = int(datetime(day.year, day.month, day.day, hour, 17,
+                                      tzinfo=LOCAL_TZ).timestamp())
+                    con.execute(
+                        "INSERT INTO snapshots (ts, soc, capacity_kwh, range_mi,"
+                        " odometer, cloud_online, cloud_sync_ts, lat, lon,"
+                        " geo_label) VALUES (?,60,?,?,?,1,?,41.23456,-98.76543,"
+                        " 'SECRETPLACE')",
+                        (ts, d["capacity"], d["range"] * 0.6,
+                         d["odo_mi"] * 1609.344 / bh.ODOMETER_METERS_PER_UNIT, ts))
+                    if weather_cached:
+                        con.execute(
+                            "INSERT INTO weather_cache VALUES (?,?,41.2,-98.8,?)",
+                            (day.isoformat(), hour, d["temp_f"]))
+
+
+class TemperatureJoinTests(DatabaseCase):
+    def temps(self):
+        with db.connect() as con:
+            return {s["temp_f"] for s in bh.load(con)}
+
+    def test_nearest_cached_cell_then_nearest_trip_then_nothing(self):
+        self.seed(1, weather_cached=False)
+        self.assertEqual(self.temps(), {None})
+        with db.connect() as con:
+            con.execute(
+                "INSERT INTO trips (start_ts, end_ts, temp_f)"
+                " SELECT MIN(ts) + 60, MIN(ts) + 600, 51.0 FROM snapshots")
+        self.assertEqual(self.temps(), {51.0, None})  # 9 PM is too far off
+        with db.connect() as con:
+            for hour in range(24):
+                con.execute("INSERT INTO weather_cache VALUES (?,?,41.3,-98.8,44)",
+                            (START.isoformat(), hour))
+                con.execute("INSERT INTO weather_cache VALUES (?,?,30.0,-98.8,90)",
+                            (START.isoformat(), hour))
+        self.assertEqual(self.temps(), {44.0})
+
+
+class ExportTests(DatabaseCase):
+    def test_export_holds_only_coarse_anonymous_weekly_values(self):
+        self.seed(60)
+        data = self.client.get("/api/battery-health.json").get_json()
+        self.assertEqual(set(data), {"schema", "model", "pack", "trim", "weeks"})
+        self.assertEqual((data["schema"], data["model"]), (1, "R2"))
+        for week in data["weeks"]:
+            self.assertEqual(tuple(sorted(week)), tuple(sorted(bh.EXPORT_FIELDS)))
+            self.assertEqual(date.fromisoformat(week["week_start"]).weekday(), 0)
+            self.assertEqual(week["odometer_bucket_mi"] % 1000, 0)
+            self.assertEqual(week["ambient_temp_f_median"] % 5, 0)
+        self.assertEqual(data["weeks"][-1]["odometer_bucket_mi"], 2000)
+        self.assertEqual(sum(w["n_samples"] for w in data["weeks"]), 240)
+
+        response = self.client.get("/api/battery-health.csv")
+        text = response.get_data(as_text=True)
+        for private in ("SECRETPLACE", "41.2", "98.7", "98.8", ":"):
+            self.assertNotIn(private, text)
+        rows = list(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(len(rows), len(data["weeks"]))
+        self.assertEqual(rows[0]["model"], "R2")
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_an_unexpected_model_is_not_passed_through(self):
+        self.assertEqual(bh.export_data([], "7FCTGAAA1NN000001")["model"], "unknown")
+
+    def test_configured_login_is_required(self):
+        token = "synthetic-battery-token-0123456789"
+        api.auth = DashboardAuth(token, lambda: 1700000000)
+        for kind in ("csv", "json"):
+            url = f"/api/battery-health.{kind}"
+            client = api.app.test_client()
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(client.get(url, headers={
+                "Authorization": "Bearer wrong"}).status_code, 401)
+            self.assertEqual(client.get(url, headers={
+                "Authorization": f"Bearer {token}"}).status_code, 200)
+            client.post("/login", data={"password": token})
+            self.assertEqual(client.get(url).status_code, 200)
+
+    def test_missing_database_is_an_error(self):
+        missing = self.root / "missing.db"
+        with mock.patch("api.DB_PATH", missing), self.assertLogs(
+                api.app.logger, level="ERROR"):
+            response = self.client.get("/api/battery-health.csv")
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(missing.exists())
+
+    def test_command_line_export_and_report(self):
+        self.seed(30)
+        out = self.root / "weekly.json"
+        self.assertEqual(bh.main(["--export", "json", "--out", str(out)]), 0)
+        self.assertEqual(len(json.loads(out.read_text())["weeks"]), 5)
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            self.assertEqual(bh.main([]), 0)
+        self.assertIn("Not enough data yet", printed.getvalue())
+
+
+class DashboardTests(DatabaseCase):
+    def card(self):
+        report.generate()
+        page = self.page.read_text()
+        self.assertNotIn("__BATTERYHEALTH__", page)
+        start = page.find('id="battery-health"')
+        return page[start:page.find('<h2 class="sec"', start)] if start > 0 else ""
+
+    def test_card_shows_the_adjusted_trend_and_verdict(self):
+        self.seed(300, cold_kwh=0.06)
+        card = self.card()
+        self.assertIn("Consistent with cold weather (medium confidence)", card)
+        self.assertIn("% / year", card)
+        self.assertIn("Adjusted to first-week temperature", card)
+        self.assertIn("/api/battery-health.csv", card)
+
+    def test_short_history_shows_no_yearly_rate_or_chart(self):
+        self.seed(30, loss_pct=20)
+        card = self.card()
+        self.assertIn("Not enough data yet", card)
+        self.assertNotIn("% / year", card)
+        self.assertNotIn("<svg", card)
+
+    def test_no_capacity_readings_means_no_card(self):
+        self.assertEqual(self.card(), "")
+
+    def test_static_demo_does_not_link_to_a_missing_api(self):
+        health = bh.analyze_days(pack_days(30))
+        with mock.patch.dict(os.environ, {"WATTSON_DEMO": "1"}):
+            self.assertNotIn("/api/", report._battery_health_html(health))
+
+    def test_studio_gets_the_same_verdict(self):
+        self.seed(300, cold_kwh=0.06)
+        state, _ = studio_export.read_tracker(self.database, 1_800_000_000)
+        self.assertEqual(state["battery_health"]["verdict"],
+                         "Consistent with cold weather")
+
+
+class WeatherFillTests(DatabaseCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict("weather._neg", clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fill(self, fetch, **kwargs):
+        with mock.patch("weather._fetch_day", side_effect=fetch) as fetched, \
+                db.connect() as con:
+            return weather.fill_days(con, **kwargs), fetched.call_args_list
+
+    def test_fills_past_days_a_few_at_a_time_at_the_rounded_location(self):
+        self.seed(7, weather_cached=False)
+        ok = lambda day, lat, lon: {h: 50.0 for h in range(24)}
+        filled, calls = self.fill(ok)
+        self.assertEqual(filled, 5)
+        self.assertEqual({c.args[1:] for c in calls}, {(41.2, -98.8)})
+        self.assertEqual(self.fill(ok)[0], 2)
+        self.assertEqual(self.fill(ok), (0, []))
+        with db.connect() as con:
+            self.assertEqual({s["temp_f"] for s in bh.load(con)}, {50.0})
+
+    def test_an_outage_costs_one_request_then_waits(self):
+        self.seed(7, weather_cached=False)
+        self.assertEqual(len(self.fill(OSError)[1]), 1)
+        self.assertEqual(self.fill(OSError), (0, []))
+
+    def test_today_is_left_until_it_is_over(self):
+        now = datetime.now(LOCAL_TZ)
+        with db.connect() as con:
+            con.execute("INSERT INTO snapshots (ts, lat, lon) VALUES (?, 1, 2)",
+                        (int(now.timestamp()),))
+        self.assertEqual(self.fill(OSError), (0, []))
+
+    def test_older_days_use_the_archive(self):
+        urls = []
+
+        def urlopen(request, timeout):
+            urls.append(request.full_url)
+            return closing(io.BytesIO(b"{}"))
+
+        today = datetime.now(LOCAL_TZ).date()
+        with mock.patch("urllib.request.urlopen", urlopen):
+            for age in (30, 200):
+                weather._fetch_day((today - timedelta(days=age)).isoformat(), 1, 2)
+        self.assertIn("//api.open-meteo", urls[0])
+        self.assertIn("//archive-api.open-meteo", urls[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
