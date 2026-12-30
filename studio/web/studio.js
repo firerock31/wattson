@@ -1,7 +1,7 @@
 import { applyIcons } from "./icons.js?v=viewer-qa";
 import { PAINTS, paintById } from "./paints.js?v=r1-paints";
 import { DEFAULT_MODEL, MODELS, modelById, modelFromName } from "./models.js?v=order";
-import { navigation } from "./navigation.js?v=wattson-0.16.0";
+import { navigation } from "./navigation.js?v=wattson-0.16.1";
 
 const $ = (id) => document.getElementById(id);
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
