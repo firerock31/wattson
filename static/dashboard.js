@@ -240,7 +240,7 @@ function _postCost(costVal, onDone) {
   _costSaving = true;
   var saveBtn = document.getElementById('costsave');
   if (saveBtn) { saveBtn.disabled = true; }
-  fetch('/api/charge-cost', {
+  fetch('api/charge-cost', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
@@ -308,7 +308,7 @@ function openNavModal() {
     document.getElementById('navq').focus();
     return;
   }
-  fetch('/api/nav/state').then(function(r) { return r.json(); }).then(function(j) {
+  fetch('api/nav/state').then(function(r) { return r.json(); }).then(function(j) {
     if (j && j.ok === false && j.error) {
       document.getElementById('navlist').innerHTML = '<p class="sub">' + navEsc(j.error) + '</p>';
       return;
@@ -445,7 +445,7 @@ function navDoSearch() {
   }
   if (q.length < 3) return;
   navParkSel(); _navPlace = null; _navSelIdx = null; navSetSend(false, 'Send');
-  fetch('/api/nav/search?q=' + encodeURIComponent(q)).then(function(r) { return r.json(); }).then(function(j) {
+  fetch('api/nav/search?q=' + encodeURIComponent(q)).then(function(r) { return r.json(); }).then(function(j) {
     if (!j.ok) { document.getElementById('navlist').innerHTML = '<p class="sub">' + navEsc(j.error || 'Search failed') + '</p>'; return; }
     _navListArr = j.results || [];
     var html = _navListArr.length ? '<p class="sub m0008">Results</p>' : '<p class="sub">No matches. Try a street address.</p>';
@@ -461,7 +461,7 @@ function navPick(i, row) {
   document.getElementById('navstatus').textContent = '';
   var img = document.getElementById('navmap');
   if (_navPlace.lat !== null && _navPlace.lat !== undefined) {
-    img.src = '/api/nav/map?lat=' + _navPlace.lat + '&lon=' + _navPlace.lon + '&z=15';
+    img.src = 'api/nav/map?lat=' + _navPlace.lat + '&lon=' + _navPlace.lon + '&z=15';
     img.classList.remove('hidden');
   } else { img.classList.add('hidden'); }
 
@@ -529,7 +529,7 @@ function navSetRound(b) {
 function navPlan() {
   var btn = document.getElementById('navplanbtn');
   btn.disabled = true; btn.textContent = 'Asking the car...';
-  fetch('/api/nav/plan', {method: 'POST', headers: {'Content-Type': 'application/json'},
+  fetch('api/nav/plan', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({place: _navPlace, round_trip: _navRound})
   }).then(function(r) { return r.json(); }).then(function(j) {
     btn.disabled = false; btn.textContent = 'Let the car plan charging';
@@ -553,7 +553,7 @@ function navSend() {
   navSetSend(false);
   document.getElementById('navstatus').textContent = 'Sending to the car...';
   var force = _navForce === true; _navForce = false;
-  fetch('/api/nav/send', {method: 'POST', headers: {'Content-Type': 'application/json'},
+  fetch('api/nav/send', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({place: _navPlace, mode: _navMode, round_trip: _navRound, force: force})
   }).then(function(r) { return r.json(); }).then(function(j) {
     if (!j.ok) {
@@ -571,7 +571,7 @@ function navSend() {
     if (_navTimer) clearInterval(_navTimer);
     _navTimer = setInterval(function() {
       waited += 3;
-      fetch('/api/nav/status?job=' + _navJob).then(function(r) { return r.json(); }).then(function(s) {
+      fetch('api/nav/status?job=' + _navJob).then(function(r) { return r.json(); }).then(function(s) {
         if (!s.ok) {
           // The server keeps send jobs in memory, so a service
           // restart loses them and this poll starts answering

@@ -46,7 +46,7 @@ def _err_page(msg, code):
         '<body style="background:#0b0d10;color:#fff;font-family:sans-serif;'
         'padding:40px;max-width:480px;margin:0 auto">'
         f"<p>{msg}</p>"
-        '<p><a href="/#charging" style="color:#7ed321">Back to dashboard</a></p>'
+        '<p><a href="../classic#charging" style="color:#7ed321">Back to dashboard</a></p>'
         "</body></html>", code)
 
 
@@ -289,7 +289,7 @@ def set_charge_cost_form():
         report.generate()
     except Exception:
         app.logger.exception("Dashboard regeneration failed")
-    return redirect("/#charging", code=303)
+    return redirect("../classic#charging", code=303)
 
 
 @app.route("/api/charge-price-reassign", methods=["POST"])
@@ -346,7 +346,7 @@ def reassign_charge_price_form():
         report.generate()
     except Exception:
         app.logger.exception("Dashboard regeneration failed")
-    return redirect("/#charging", code=303)
+    return redirect("../classic#charging", code=303)
 
 
 @app.route("/api/charge-cost", methods=["POST"])
@@ -427,7 +427,7 @@ def _login_page(error, code):
         ' initial-scale=1"><title>Wattson login</title></head>'
         '<body style="background:#0b0d10;color:#fff;font-family:sans-serif;'
         'padding:40px;max-width:320px;margin:0 auto">'
-        '<form method="post" action="/login"'
+        '<form method="post" action="login"'
         ' style="display:flex;flex-direction:column;gap:12px">'
         '<h1 style="margin:0">Wattson</h1>'
         '<p style="margin:0;color:#9aa0a6">This dashboard is private.</p>'
@@ -466,8 +466,10 @@ def login():
         return _login_page("bad", 401)
     if result == "throttled":
         return _login_page("throttled", 429)
-    # Always "/", never a caller-supplied target, so this is no open redirect.
-    resp = redirect("/", code=303)
+    # Always the home page ("./" from /login), never a caller-supplied
+    # target, so this is no open redirect. Relative, so it also works when
+    # Wattson is served under a path prefix.
+    resp = redirect("./", code=303)
     if result == "ok":
         resp.headers["Set-Cookie"] = auth.session_cookie(
             is_https(request.headers))
@@ -476,7 +478,7 @@ def login():
 
 @app.route("/logout", methods=["POST"])
 def logout():
-    resp = redirect("/login", code=303)
+    resp = redirect("login", code=303)
     resp.headers["Set-Cookie"] = auth.clear_cookie(is_https(request.headers))
     return resp
 
