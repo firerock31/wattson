@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -654,8 +655,48 @@ class DashboardTests(DatabaseCase):
         card = self.card()
         self.assertIn("Consistent with cold weather (medium confidence)", card)
         self.assertIn("% / year", card)
-        self.assertIn("Adjusted to first known temperature", card)
+        self.assertIn("Capacity, adjusted for temperature<", card)
+        self.assertLess(card.index("</svg>"), card.index("Consistent with cold"))
         self.assertIn("/api/battery-health.csv", card)
+
+    def test_one_card_with_one_baseline(self):
+        self.seed(300, cold_kwh=0.06)
+        with db.connect() as con:  # charging only: left out of the daily figure
+            con.execute("INSERT INTO snapshots (ts, soc, capacity_kwh, range_mi,"
+                        " charger_state) SELECT MIN(ts) + 60, 60, 99, 200,"
+                        " 'charging_active' FROM snapshots")
+            base = bh.analyze_db(con)["baseline_kwh"]
+        card = self.card()
+        self.assertNotIn("Pack health", self.page.read_text())
+        self.assertIn(f"vs first week ({base:.1f})", card)
+        self.assertEqual(set(re.findall(r"100 = ([\d.]+) kWh", card)), {f"{base:.1f}"})
+        for key in ("1M", "6M", "1Y", "All"):
+            self.assertIn(f'<div id="pack{key}"', card)
+
+    def test_adjusted_line_leaves_out_a_software_shift(self):
+        self.seed(400, cold_kwh=0.06)
+        self.install("1.0", 0)
+        self.install("2.0", 250)
+        with db.connect() as con:
+            con.execute("UPDATE snapshots SET capacity_kwh = capacity_kwh - 4"
+                        " WHERE sw_version = '2.0'")
+        with mock.patch.object(report, "_pack_svg", wraps=report._pack_svg) as chart:
+            card = self.card()
+        self.assertIn("adjusted for temperature and software shifts", card)
+        points, *_ = chart.call_args.args  # "All" is drawn last
+        self.assertLess(points[-1][1], 96)
+        self.assertGreater(min(p[3] for p in points), 97)
+
+    def test_chart_leaves_a_gap_where_range_is_unknown(self):
+        days = pack_days(30)
+        for d in days[10:15]:
+            d["range"] = None
+        chart = report._pack_chart(bh.analyze_days(days))
+        self.assertEqual(chart.split('id="packAll"')[1].count("<polyline"),
+                         3)  # capacity, and range in two pieces
+        for d in days:
+            d["range"] = None
+        self.assertIn("<polyline", report._pack_chart(bh.analyze_days(days)))
 
     def test_card_marks_software_changes_on_the_chart(self):
         self.seed(300, cold_kwh=0.06)
@@ -667,6 +708,7 @@ class DashboardTests(DatabaseCase):
             self.install(version, day)
         card = self.card()
         self.assertIn("Software 2027.03.0, first seen Apr 27, 2027.", card)
+        card = card[card.index('<div id="packAll"'):]
         self.assertEqual(card.count('class="mark"'), 3)
         self.assertIn('class="axis">2026.47.0<', card)
         # Too close to the one before for its own label, so only a tooltip.
@@ -677,12 +719,13 @@ class DashboardTests(DatabaseCase):
                          "Software 2027.03.0, first seen Apr 27, 2027.")
         self.assertEqual(state["battery_health"]["shifts"], [])
 
-    def test_short_history_shows_no_yearly_rate_or_chart(self):
+    def test_short_history_shows_no_yearly_rate_or_adjusted_line(self):
         self.seed(30, loss_pct=20)
         card = self.card()
         self.assertIn("Not enough data yet", card)
         self.assertNotIn("% / year", card)
-        self.assertNotIn("<svg", card)
+        self.assertIn("<svg", card)
+        self.assertNotIn("adjusted for temperature", card)
 
     def test_a_change_that_rounds_to_zero_has_no_sign(self):
         self.assertEqual([bh.signed(v) for v in (-0.04, 0.04, 0, -0.06, 0.06)],

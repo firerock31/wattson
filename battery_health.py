@@ -42,7 +42,7 @@ WAKE_SETTLE_S = 10 * 60     # estimates can still be moving this long after waki
 CHARGING_STATES = ("charging_active", "charging_connecting", "charging")
 CELL_REACH_DEG = 0.5        # a cached weather cell this close still counts
 TRIP_TEMP_REACH_S = 12 * 3600
-BASELINE_DAYS = 7           # days with data; matches the Pack health chart
+BASELINE_DAYS = 7           # days with data; the 100 on the Classic chart
 
 # When a verdict is allowed
 MIN_SPAN_DAYS = 90
@@ -561,7 +561,8 @@ def _analyze_days(days: list[dict], shifts: list[dict]) -> dict:
         # capacity that is down in the cold may simply come back.
         "warm_again": (mean(recent) >= mean(early) - WARM_AGAIN_F
                        if len(early) == len(recent) == LAG_WEEKS else None),
-        "weeks": weeks, "level_weeks": weeks, "shifts": shifts,
+        "days": days, "weeks": weeks, "level_weeks": weeks,
+        "shifts": shifts,
         "software": _last_of(days, "sw"),
         "software_changes": software_changes(days),
     }

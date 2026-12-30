@@ -4,9 +4,9 @@
 
 An owner sees the pack capacity Wattson reports drift down over a first
 autumn and winter and wants to know: **is the pack degrading, or is it cold
-weather or a drifting estimate?** The Pack health chart shows the drift but
-cannot explain it. The report should answer in plain English, say how sure it
-is, and say "not yet" when the data cannot tell.
+weather or a drifting estimate?** A chart alone shows the drift but cannot
+explain it. The report should answer in plain English, say how sure it is, and
+say "not yet" when the data cannot tell.
 
 A second, longer question (do some models lose less than others?) needs data
 from many owners, so the report also has an anonymized export.
@@ -205,9 +205,11 @@ Capacity and range are also compared: both falling, only range falling
 
 ## Interface
 
-- **Classic:** a Battery health card after Pack health, with now vs first
-  week, raw and adjusted trends, the verdict, a short explanation, and a chart
-  of raw vs adjusted capacity. Yearly rates stay hidden until there is enough
+- **Classic:** one Battery health card, which replaces Pack health. It has now
+  vs first week, a chart of capacity and implied range (1M / 6M / 1Y / All)
+  with the temperature-adjusted capacity over it, then the verdict, a short
+  explanation, raw and adjusted trends, and the export. All of it uses the same
+  daily figures and the same baseline, the first seven days with data. Yearly rates stay hidden until there is enough
   data: a few weeks scaled to a year gives alarming, meaningless numbers.
   The current software version is shown, and updates are ticks on the chart.
 - **Studio:** the verdict, software version and any software shift in the

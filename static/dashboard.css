@@ -178,6 +178,7 @@ table.drain tr:last-child td,table.ctab tr:last-child td{border-bottom:0}
 .warn{color:var(--red);font-weight:700}
 .foot{margin-top:34px;color:var(--faint);font-size:13px;line-height:1.7}
 .foot p{margin:8px 0}
+.lead{font-size:17px;font-weight:650;margin:16px 0 0}
 .note{font-size:13px;color:var(--faint);margin-top:10px;line-height:1.6}
 #toTop{position:fixed;right:20px;bottom:calc(20px + env(safe-area-inset-bottom));z-index:50;width:46px;height:46px;border-radius:50%;border:1px solid var(--track);background:var(--card2);color:var(--text);cursor:pointer;display:flex;align-items:center;justify-content:center;opacity:0;visibility:hidden;transform:translateY(10px);transition:opacity .25s ease,transform .25s ease,visibility .25s}
 #toTop.show{opacity:1;visibility:visible;transform:translateY(0)}
@@ -250,6 +251,7 @@ table.drain tr:last-child td,table.ctab tr:last-child td{border-bottom:0}
 .alegend-c{justify-content:center;margin-top:2px}
 .dot-g{background:var(--green)}
 .dot-a{background:var(--amber)}
+.dot-b{background:#5ac8fa}
 .dot-n{background:#2b2b2e}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:5px;margin-right:6px}
 .legend-row{display:flex;flex-wrap:wrap;gap:6px 18px;margin:2px 0 8px;font-size:13px;color:var(--dim)}

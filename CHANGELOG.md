@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-- Battery health, a new Classic card that tracks the car's capacity estimate,
+- Battery health, a Classic card that replaces Pack health and tracks the car's capacity estimate,
   not measured wear. It compares the last seven days with readings to the
   first seven, estimates how the trend relates to outside temperature,
   and gives a verdict with a confidence level. It needs about 90 days and
