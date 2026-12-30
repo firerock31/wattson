@@ -79,8 +79,12 @@ single reading can sit a percent or more away from it.
 | Possible / Likely real capacity loss | In all three fits the interval is entirely below zero and the loss is at least 1% a year. "Possible" while confidence is low |
 | Stable | The adjusted trend is above -1% a year, with an interval within 3% either way |
 
-After a full year with under 15°F of variation, temperature cannot explain a
-change, so the raw trend is judged instead.
+Temperature readings must span at least 90 calendar days. If they span less
+than 365 days, a loss also requires weather in each of the first and last
+five calendar weeks, with the last five averaging no more than 5°F colder.
+Missing weeks do not extend the five-week lag window. After a year with
+under 15°F of variation the raw trend can support a stable verdict, but a
+decline is inconclusive without all three fits.
 
 Confidence follows the span: low under 180 days, medium under a year, high
 after that, and one step lower when the interval is wide or temperatures are

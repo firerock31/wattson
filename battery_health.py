@@ -229,7 +229,7 @@ def fit(xs, ys, temps=None) -> dict | None:
             "rss": rss}
 
 
-def temp_forms(temps: list[float]) -> dict[str, list[float]]:
+def temp_forms(weeks: list[dict]) -> dict[str, list[float]]:
     """Reasonable ways cold could act on the estimate, week by week.
 
     "same_week" is the plain temperature. "lagged" averages the last few
@@ -237,18 +237,24 @@ def temp_forms(temps: list[float]) -> dict[str, list[float]]:
     degrees below COLD_BELOW_F. Assuming the wrong one leaves a leftover
     slope that looks just like wear, so a loss has to survive all of them.
     """
+    temps = [w["temp_f"] for w in weeks]
+    window = timedelta(weeks=LAG_WEEKS)
+    lagged = []
+    for i, week in enumerate(weeks):
+        recent = weeks[max(0, i + 1 - LAG_WEEKS):i + 1]
+        lagged.append(mean(w["temp_f"] for w in recent
+                           if week["week"] - w["week"] < window))
     return {
         "same_week": temps,
-        "lagged": [mean(temps[max(0, i + 1 - LAG_WEEKS):i + 1])
-                   for i in range(len(temps))],
+        "lagged": lagged,
         "threshold": [min(t, COLD_BELOW_F) for t in temps],
     }
 
 
-def fit_forms(xs, ys, temps) -> tuple[str | None, dict[str, dict]]:
+def fit_forms(xs, ys, forms) -> tuple[str | None, dict[str, dict]]:
     """(best-fitting form, every form's fit) for temp_forms()."""
     fits = {}
-    for name, values in temp_forms(temps).items():
+    for name, values in forms.items():
         # A form that barely varies, or runs in step with time, says nothing.
         if (max(values) - min(values) < MIN_TEMP_SPREAD_F / 2
                 or abs(correlation(xs, values)) > MAX_TIME_TEMP_CORR):
@@ -305,6 +311,8 @@ def _judge(r: dict) -> tuple[str, str]:
         return "insufficient", "few_weeks"
     if r["temp_weeks"] < max(MIN_WEEKS, MIN_TEMP_COVERAGE * r["n_weeks"]):
         return "insufficient", "no_temps"
+    if r["temp_span_days"] < MIN_SPAN_DAYS:
+        return "insufficient", "short_temps"
     if r["temp_spread_f"] < MIN_TEMP_SPREAD_F:
         if r["span_days"] < FULL_YEAR_DAYS:
             return "insufficient", "no_spread"
@@ -318,9 +326,10 @@ def _judge(r: dict) -> tuple[str, str]:
     value, low, high = trend["pct"]
     if high < 0 and value <= -MATERIAL_PCT:
         if not temp:
-            return "loss", "raw"
-        if r["span_days"] < FULL_YEAR_DAYS and not r["warm_again"]:
-            return "inconclusive", "still_cold"
+            return "inconclusive", "no_spread"
+        if r["temp_span_days"] < FULL_YEAR_DAYS and not r["warm_again"]:
+            return "inconclusive", ("unmatched" if r["warm_again"] is None
+                                    else "still_cold")
         if not r["forms_agree"]:
             return "inconclusive", "depends"
         return "loss", "adjusted"
@@ -335,8 +344,8 @@ def _judge(r: dict) -> tuple[str, str]:
 def _confidence(r: dict) -> str | None:
     if r["verdict"] in ("insufficient", "inconclusive"):
         return None
-    level = (0 if r["span_days"] < 180 else
-             1 if r["span_days"] < FULL_YEAR_DAYS else 2)
+    span = r["temp_span_days"] if r["adjusted"] else r["span_days"]
+    level = 0 if span < 180 else 1 if span < FULL_YEAR_DAYS else 2
     trend = r["adjusted"] or r["raw"]
     if (trend["pct"][2] - trend["pct"][1] > 2 * STABLE_CI_PCT
             or r["temp_weeks"] < 0.8 * r["n_weeks"]):
@@ -368,6 +377,12 @@ def analyze_days(days: list[dict]) -> dict:
 
     known = [w for w in weeks if w["temp_f"] is not None]
     temps = [w["temp_f"] for w in known]
+    temp_days = [d["day"] for d in days if d["temp_f"] is not None]
+    temp_span = (temp_days[-1] - temp_days[0]).days + 1 if temp_days else 0
+    # Missing weeks must not turn last season into "recent" weather.
+    window = timedelta(weeks=LAG_WEEKS)
+    early = [w["temp_f"] for w in known if w["week"] - weeks[0]["week"] < window]
+    recent = [w["temp_f"] for w in known if weeks[-1]["week"] - w["week"] < window]
     r = {
         "first_day": days[0]["day"], "last_day": days[-1]["day"],
         "span_days": (days[-1]["day"] - days[0]["day"]).days + 1,
@@ -377,7 +392,7 @@ def analyze_days(days: list[dict]) -> dict:
         "range_change_pct": range_change,
         "pattern": _compare(change, range_change),
         "coupled": _coupled(weeks),
-        "temp_weeks": len(known),
+        "temp_weeks": len(known), "temp_span_days": temp_span,
         "temp_spread_f": max(temps) - min(temps) if temps else 0.0,
         "raw": _rate(fit([years(w) for w in weeks],
                          [w["capacity"] for w in weeks]), base),
@@ -385,26 +400,28 @@ def analyze_days(days: list[dict]) -> dict:
         "temp_swing_pct": 0.0, "forms_agree": False, "per_10k_mi": None,
         # A loss only counts once it has been as warm as when tracking began:
         # capacity that is down in the cold may simply come back.
-        "warm_again": bool(temps) and (mean(temps[-LAG_WEEKS:])
-                                       >= mean(temps[:LAG_WEEKS]) - WARM_AGAIN_F),
+        "warm_again": (mean(recent) >= mean(early) - WARM_AGAIN_F
+                       if len(early) == len(recent) == LAG_WEEKS else None),
         "weeks": weeks,
     }
     # Temperature only enters the fit when it varied enough, over enough of
     # the weeks, to be measurable.
-    use_temp = (len(known) >= max(MIN_WEEKS, MIN_TEMP_COVERAGE * len(weeks))
+    use_temp = (temp_span >= MIN_SPAN_DAYS
+                and len(known) >= max(MIN_WEEKS, MIN_TEMP_COVERAGE * len(weeks))
                 and r["temp_spread_f"] >= MIN_TEMP_SPREAD_F)
     if use_temp:
+        forms = temp_forms(known)
         best, fits = fit_forms([years(w) for w in known],
-                               [w["capacity"] for w in known], temps)
+                               [w["capacity"] for w in known], forms)
         if best:
-            values = temp_forms(temps)[best]
+            values = forms[best]
             r["temp_form"] = best
             r["adjusted"] = _rate(fits[best], base)
             r["temp_effect"] = fits[best]["temp"]
             r["temp_swing_pct"] = (fits[best]["temp"][0] * 100 / base
                                    * (max(values) - min(values)))
             # Every form must be testable and still show the loss.
-            r["forms_agree"] = (len(fits) == len(temp_forms(temps)) and all(
+            r["forms_agree"] = (len(fits) == len(forms) and all(
                 f["slope"][2] < 0 and f["slope"][0] / base * 100 <= -MATERIAL_PCT
                 for f in fits.values()))
     r["verdict"], r["reason"] = _judge(r)
@@ -425,7 +442,7 @@ def _mileage(weeks, base, use_temp):
     caps = [w["capacity"] for w in rows]
     if not use_temp:
         return _rate(fit(miles, caps), base)
-    best, fits = fit_forms(miles, caps, [w["temp_f"] for w in rows])
+    best, fits = fit_forms(miles, caps, temp_forms(rows))
     return _rate(fits[best], base) if best else None
 
 
@@ -438,7 +455,7 @@ def adjusted_series(r: dict) -> list[tuple[date, float, float]]:
     if not r["temp_effect"]:
         return []
     known = [w for w in r["weeks"] if w["temp_f"] is not None]
-    temps = temp_forms([w["temp_f"] for w in known])[r["temp_form"]]
+    temps = temp_forms(known)[r["temp_form"]]
     coef, scale = r["temp_effect"][0], 100 / r["baseline_kwh"]
     return [(w["week"], w["capacity"] * scale,
              (w["capacity"] - coef * (t - temps[0])) * scale)
@@ -479,6 +496,8 @@ def explain(r: dict) -> list[str]:
                   "movement in the car's estimate looks like loss."),
         "few_weeks": (f"Only {r['n_weeks']} weeks have usable readings; a "
                       f"trend needs at least {MIN_WEEKS}."),
+        "short_temps": (f"Readings with outside temperature span only "
+                        f"{r['temp_span_days']} days; at least {MIN_SPAN_DAYS} are needed."),
         "no_temps": (f"Outside temperature is known for {r['temp_weeks']} of "
                      f"{r['n_weeks']} weeks, too few to rule cold weather in "
                      "or out."),
@@ -502,8 +521,8 @@ def explain(r: dict) -> list[str]:
                         "over time."),
         "adjusted": ("The car's capacity estimate is still falling after "
                      "allowing for temperature."),
-        "raw": ("The car's capacity estimate is falling, and temperatures "
-                "varied too little to explain it."),
+        "unmatched": ("Some temperatures are missing from the first or last "
+                      "five weeks, so we cannot compare those periods yet."),
         "flat": "The car's capacity estimate shows no meaningful loss.",
     }
     out = [reasons[r["reason"]]]

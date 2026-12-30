@@ -59,6 +59,36 @@ def snap(ts, **over):
 
 
 class VerdictTests(unittest.TestCase):
+    def test_raw_decline_alone_cannot_establish_loss_even_after_a_year(self):
+        days = pack_days(400, loss_pct=8)
+        for d in days:
+            d["temp_f"] = 60
+        r = bh.analyze_days(days)
+        self.assertLess(r["raw"]["pct"][2], 0)
+        self.assertEqual(r["verdict"], "inconclusive")
+
+    def test_missing_recent_weather_cannot_count_as_recovery_or_a_full_year(self):
+        for n in (300, 400):
+            days = pack_days(n, loss_pct=8)
+            for d in days[250:]:
+                d["temp_f"] = None
+            r = bh.analyze_days(days)
+            self.assertTrue(r["forms_agree"])
+            self.assertEqual((r["verdict"], r["reason"]), ("inconclusive", "unmatched"))
+
+    def test_temperature_history_needs_90_calendar_days(self):
+        days = pack_days(100, temps=lambda d: 40 + 30 * (d.isocalendar().week % 2))
+        for d in days[89:]:
+            d["temp_f"] = None
+        self.assertEqual(bh.analyze_days(days)["reason"], "short_temps")
+        days[89]["temp_f"] = 45
+        self.assertIsNotNone(bh.analyze_days(days)["adjusted"])
+
+    def test_lag_does_not_bridge_a_season_without_readings(self):
+        weeks = [{"week": START + timedelta(weeks=i), "temp_f": t}
+                 for i, t in [(0, 80), (5, 40), (6, 50)]]
+        self.assertEqual(bh.temp_forms(weeks)["lagged"], [80, 40, 45])
+
     def test_cold_dip_that_recovers_is_seasonal(self):
         r = bh.analyze_days(pack_days(300, cold_kwh=0.06))
         self.assertEqual(r["verdict"], "seasonal")
