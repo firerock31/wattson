@@ -586,14 +586,38 @@ def _trim_stale_tail(seg: list[dict]) -> list[dict]:
     return seg
 
 
+def _trim_flat_head(seg: list[dict]) -> list[dict]:
+    """Cut a flat head off a charge segment (scheduled charging).
+
+    The segment starts when the car parks, but it can sit for hours before
+    charging begins: unplugged, or plugged in and waiting for its schedule.
+    The head is the longest prefix whose SoC stays within one gauge quantum
+    of the first SoC; the session starts at the last flat snapshot, because
+    the first rise comes one poll after charging begins.
+
+    Mirrors _trim_stale_tail: SoC is the ground truth, not the API state.
+    """
+    base = seg[0].get("soc") or 0
+    head_end = 0
+    while (head_end + 1 < len(seg)
+           and abs((seg[head_end + 1].get("soc") or 0) - base)
+           <= SOC_QUANTUM + 1e-3):
+        head_end += 1
+    return seg[head_end:]
+
+
 def _close_charge(seg: list[dict], charges: list[dict]) -> None:
     unplugged = _unplugged_throughout(seg)
+    parked_ts = seg[0]["ts"]
     seg = _trim_stale_tail(seg)
+    # Both limits use the whole rise: the head may hold its first 0.1%.
     gain = (seg[-1]["soc"] or 0) - (seg[0]["soc"] or 0)
     if gain < CHARGE_MIN_SOC_DELTA:
         return
     if unplugged and gain < WAKE_BUMP_MAX_SOC:
         return  # the reading settling on wake, not a charge
+    seg = _trim_flat_head(seg)
+    gain = (seg[-1]["soc"] or 0) - (seg[0]["soc"] or 0)
     cap = _capacity(seg)
     a, b = seg[0], seg[-1]
     hours = (b["ts"] - a["ts"]) / 3600.0
@@ -613,6 +637,9 @@ def _close_charge(seg: list[dict], charges: list[dict]) -> None:
         "charge_type": "DC fast" if avg_kw >= DC_FAST_MIN_KW else "AC",
         "lat": a.get("lat"), "lon": a.get("lon"),
         "label": _endpoint_label(seg, "start"),
+        # Where this session started before the flat head was cut; a price
+        # saved under it moves along (db.rebuild_derived).
+        "parked_ts": parked_ts,
     })
 
 
@@ -695,8 +722,11 @@ def _detect_climate_segments(merged, snaps):
     not proof the HVAC was on.
     """
 
+    # Readings from while the car was offline repeat its last known level.
+    # When it wakes, the gauge catches up in one step: that is drain from its
+    # sleep, not a climate load, so an offline reading must not anchor a drop.
     soc_pts = sorted((s["ts"], s["soc"]) for s in snaps
-                     if s.get("soc") is not None)
+                     if s.get("soc") is not None and s.get("cloud_online") != 0)
     if not soc_pts:
         return merged
     times = [t for t, _ in soc_pts]

@@ -510,6 +510,13 @@ def rebuild_derived(trips: list[dict], drains: list[dict],
               c.get("charge_type"), c.get("lat"), c.get("lon"),
               c.get("label")) for c in (charges or [])],
         )
+        # Sessions used to start when the car parked. Move a price saved
+        # under that time to the session's real start, once.
+        starts = {c["start_ts"] for c in (charges or [])}
+        con.executemany(
+            "UPDATE OR IGNORE charge_prices SET start_ts = ? WHERE start_ts = ?",
+            [(c["start_ts"], c["parked_ts"]) for c in (charges or [])
+             if c.get("parked_ts") is not None and c["parked_ts"] not in starts])
         con.executemany(
             "INSERT INTO errands (day, drives, miles, kwh_used)"
             " VALUES (?,?,?,?)",
