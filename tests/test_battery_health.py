@@ -24,6 +24,7 @@ import weather
 from config import LOCAL_TZ
 from dashboard_auth import DashboardAuth
 from studio import export as studio_export
+from tools import battery_health_sim as sim
 
 START = date(2026, 10, 9)
 KWH = 90.4
@@ -245,6 +246,16 @@ class SoftwareShiftTests(unittest.TestCase):
         self.assertEqual((r["verdict"], r["reason"], r["confidence"]),
                          ("inconclusive", "software", None))
         self.assertIn("not a real gain", " ".join(bh.explain(r)))
+
+
+class SimulationTests(unittest.TestCase):
+    def test_simulation_behind_the_spec_tables_runs_and_repeats(self):
+        with mock.patch.object(sim, "SPANS", (120, 400)):
+            tables = [list(t(2)) for t in (sim.verdict_table, sim.software_table)]
+            self.assertEqual(list(sim.verdict_table(2)), tables[0])
+        losing = next(row for row in tables[0] if "Losing" in row and "| 400 |" in row)
+        self.assertIn("| 100% |", losing)
+        self.assertEqual([len(t) for t in tables], [2 + 5 * 2, 2 + 5])
 
 
 class AggregationTests(unittest.TestCase):
