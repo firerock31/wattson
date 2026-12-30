@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 from zoneinfo import ZoneInfo
 
 import api
@@ -632,9 +633,6 @@ class WeatherFillTests(DatabaseCase):
         clock = mock.patch("weather.datetime", wraps=datetime)
         clock.start().now.return_value = datetime(2026, 11, 1, tzinfo=LOCAL_TZ)
         self.addCleanup(clock.stop)
-        patcher = mock.patch.dict("weather._neg", clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def fill(self, fetch, **kwargs):
         with mock.patch("weather._fetch_day", side_effect=fetch) as fetched, \
@@ -652,10 +650,79 @@ class WeatherFillTests(DatabaseCase):
         with db.connect() as con:
             self.assertEqual({s["temp_f"] for s in bh.load(con)}, {50.0})
 
-    def test_an_outage_costs_one_request_then_waits(self):
+    def trips(self, count, fetch):
+        """Look up the weather of `count` drives, each in another place."""
+        with mock.patch("weather._fetch_day", side_effect=fetch) as fetched, \
+                db.connect() as con:
+            for i in range(count):
+                weather.temp_for_trip(con, self.noon, 41 + i, -98.8)
+            return fetched.call_count
+
+    noon = int(datetime(2026, 10, 30, 12, tzinfo=LOCAL_TZ).timestamp())
+
+    @staticmethod
+    def fine(day, lat, lon):
+        return {h: 50.0 for h in range(24)}
+
+    def test_an_outage_costs_one_request_and_stops_trips_too(self):
         self.seed(7, weather_cached=False)
+        clock = mock.patch("weather.time.time", return_value=1e9).start()
+        self.addCleanup(mock.patch.stopall)
         self.assertEqual(len(self.fill(OSError)[1]), 1)
         self.assertEqual(self.fill(OSError), (0, []))
+        self.assertEqual(self.trips(3, OSError), 0)
+        # The wait is in the database, not the process, and it doubles.
+        clock.return_value += 3601
+        self.assertEqual(self.trips(3, OSError), 1)
+        clock.return_value += 3601
+        self.assertEqual(self.fill(self.fine), (0, []))
+        clock.return_value += 3600
+        self.assertEqual(self.fill(self.fine)[0], 5)
+
+    def test_retry_after_is_respected(self):
+        refused = urllib.error.HTTPError("u", 429, "slow down", {"Retry-After": "7200"}, None)
+        clock = mock.patch("weather.time.time", return_value=1e9).start()
+        self.addCleanup(mock.patch.stopall)
+        self.assertEqual(self.trips(1, refused), 1)
+        clock.return_value += 7100
+        self.assertEqual(self.trips(1, self.fine), 0)
+        clock.return_value += 200
+        self.assertEqual(self.trips(1, self.fine), 1)
+
+    def test_a_place_without_weather_does_not_hold_up_the_others(self):
+        bad = urllib.error.HTTPError("u", 400, "no data", {}, None)
+        for nothing in (bad, lambda *a: {}):
+            with db.connect() as con:
+                con.execute("DELETE FROM meta")
+            self.assertEqual(self.trips(2, nothing), 2)
+            self.assertEqual(self.trips(2, nothing), 0)
+        self.assertEqual(self.trips(3, self.fine), 1)
+
+    def test_trips_and_parked_days_share_a_daily_limit(self):
+        self.seed(14, weather_cached=False)
+        with mock.patch("weather.WEATHER_DAILY_REQUESTS", 8):
+            self.assertEqual(self.fill(self.fine)[0], 5)
+            self.assertEqual(self.fill(self.fine)[0], 1)  # two are left to trips
+            self.assertEqual(self.trips(5, self.fine), 2)
+            weather.datetime.now.return_value += timedelta(days=1)
+            self.assertEqual(self.trips(5, self.fine), 3)
+        with mock.patch("weather.WEATHER_DAILY_REQUESTS", 0):
+            self.assertEqual(self.fill(self.fine), (0, []))
+            self.assertEqual(self.trips(9, self.fine), 0)
+
+    def test_parked_days_can_be_turned_off(self):
+        self.seed(7, weather_cached=False)
+        with mock.patch("weather.PARKED_DAY_WEATHER", False):
+            self.assertEqual(self.fill(self.fine), (0, []))
+            self.assertEqual(self.trips(1, self.fine), 1)
+
+    def test_a_damaged_or_future_state_does_not_stop_lookups(self):
+        for value in ("{", "[]", '{"cells": 3}', '{"retry_at": 9e12}'):
+            with db.connect() as con:
+                con.execute("INSERT OR REPLACE INTO meta VALUES ('weather_requests', ?)",
+                            (value,))
+                con.execute("DELETE FROM weather_cache")
+            self.assertEqual(self.trips(1, self.fine), 1, value)
 
     def test_today_is_left_until_it_is_over(self):
         now = weather.datetime.now(LOCAL_TZ)

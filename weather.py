@@ -4,26 +4,86 @@ The R2's unofficial API reports no usable temperature fields (cabin temps
 are null), so trip temps come from historical weather at the trip's start
 location and hour. Results are cached in the weather_cache table: one API
 call covers a whole (day, ~11 km cell), so ongoing cost is ~1 call per
-driving day, and failed cells back off for an hour. fill_days() adds the
-days without a drive, which Battery health needs: capacity follows the
-weather whether or not the car moves.
+driving day. fill_days() adds the days without a drive, which Battery
+health needs: capacity follows the weather whether or not the car moves.
+
+Both share one daily request limit (WATTSON_WEATHER_DAILY_REQUESTS) and
+one backoff, kept in the database's meta table so that a restart, or
+another process, does not start over:
+- When Open-Meteo is unreachable, overloaded or refuses us, everything
+  waits: an hour, then two, up to a day, or as long as it asks us to.
+- When only one place and day has no answer, only that one waits.
 """
 import json
 import math
 import random
+import sqlite3
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
-from config import LOCAL_TZ
+from config import LOCAL_TZ, PARKED_DAY_WEATHER, WEATHER_DAILY_REQUESTS
 
 _API = "https://api.open-meteo.com/v1/forecast"
 # The forecast API only reaches back about three months.
 _ARCHIVE_API = "https://archive-api.open-meteo.com/v1/archive"
 _ARCHIVE_AFTER_DAYS = 85
-_NEG_TTL = 3600  # seconds to wait before retrying a failed (day, cell)
-_neg = {}  # (day, lat_r, lon_r) -> timestamp of last failure
+_RETRY_S = 3600         # wait after a first failure; doubles each time
+_RETRY_MAX_S = 86400
+_STATE = "weather_requests"  # meta key
+
+
+def _state(con) -> dict:
+    """Requests made today and what is waiting, from the meta table."""
+    row = con.execute("SELECT value FROM meta WHERE key = ?", (_STATE,)).fetchone()
+    try:
+        saved = json.loads(row[0]) if row else {}
+        state = {"day": str(saved.get("day", "")), "used": int(saved.get("used", 0)),
+                 "failures": int(saved.get("failures", 0)),
+                 "retry_at": float(saved.get("retry_at", 0)),
+                 # "day lat lon": [failures, retry_at]
+                 "cells": {k: [int(n), float(at)]
+                           for k, (n, at) in dict(saved.get("cells", {})).items()}}
+    except (ValueError, TypeError, AttributeError):
+        state = {"day": "", "used": 0, "failures": 0, "retry_at": 0, "cells": {}}
+    today = datetime.now(LOCAL_TZ).date().isoformat()
+    if state["day"] != today:
+        state["day"], state["used"] = today, 0
+    return state
+
+
+def _save(con, state):
+    now = time.time()
+    state["cells"] = {k: v for k, v in state["cells"].items()
+                      if v[1] > now - 2 * _RETRY_MAX_S}
+    con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)",
+                (_STATE, json.dumps(state)))
+
+
+def _waiting(retry_at) -> bool:
+    # A time further off than any wait was saved with a wrong clock.
+    return 0 < retry_at - time.time() <= _RETRY_MAX_S
+
+
+def _allowed(state, parked) -> bool:
+    """Parked days leave a quarter of the day's requests to trips."""
+    limit = WEATHER_DAILY_REQUESTS - (WEATHER_DAILY_REQUESTS // 4 if parked else 0)
+    return state["used"] < limit and not _waiting(state["retry_at"])
+
+
+def _backoff(failures) -> float:
+    return min(_RETRY_MAX_S, _RETRY_S * 2 ** min(failures - 1, 10))
+
+
+def _asked_wait(exc) -> float:
+    """Seconds from a Retry-After header, 0 without a usable one."""
+    headers = getattr(exc, "headers", None)
+    try:
+        return min(_RETRY_MAX_S, max(0.0, float(headers["Retry-After"])))
+    except (TypeError, ValueError, KeyError):
+        return 0.0
 
 
 def _fetch_day(day, lat, lon):
@@ -54,8 +114,8 @@ def _fetch_day(day, lat, lon):
 def temp_for_trip(con, start_ts, lat, lon):
     """Ambient °F at the trip's start hour. None when unknown.
 
-    `con` is an open db connection (used for the cache); the caller owns
-    the commit.
+    `con` is an open db connection. A lookup commits on it, so that no
+    write lock is held while waiting for the answer.
     """
     if lat is None or lon is None:
         return None
@@ -74,35 +134,84 @@ def temp_for_trip(con, start_ts, lat, lon):
     return temps.get(hour) if temps else None
 
 
-def _cache_day(con, day, lat_r, lon_r):
-    """Fetch and cache one (day, cell). None on failure or while backing off."""
-    key = (day, lat_r, lon_r)
-    if _neg.get(key, 0) > time.time() - _NEG_TTL:
+def _cell(day, lat_r, lon_r) -> str:
+    return f"{day} {lat_r} {lon_r}"
+
+
+def _cache_day(con, day, lat_r, lon_r, parked=False):
+    """Fetch and cache one (day, cell). None on failure, while backing off
+    or once today's requests are used up."""
+    cell = _cell(day, lat_r, lon_r)
+
+    def blocked(state):
+        return (not _allowed(state, parked)
+                or _waiting(state["cells"].get(cell, (0, 0))[1]))
+
+    if blocked(_state(con)):
         return None
     try:
+        # Count the request before making it, under a write lock, so that two
+        # processes cannot both take the last one.
+        con.commit()
+        con.execute("BEGIN IMMEDIATE")
+        state = _state(con)
+        if blocked(state):
+            con.rollback()
+            return None
+        state["used"] += 1
+        _save(con, state)
+        con.commit()
+    except sqlite3.OperationalError:
+        con.rollback()  # the database is busy: the next poll tries again
+        return None
+
+    temps, failure = {}, None
+    try:
         temps = _fetch_day(day, lat_r, lon_r)
-    except Exception:
-        _neg[key] = time.time()
-        return None
-    if not temps:
-        _neg[key] = time.time()
-        return None
-    con.executemany(
-        "INSERT OR REPLACE INTO weather_cache"
-        " (day, hour, lat_r, lon_r, temp_f) VALUES (?,?,?,?,?)",
-        [(day, h, lat_r, lon_r, v) for h, v in temps.items()])
-    return temps
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (400, 404, 422):
+            failure = exc
+    except Exception as exc:
+        failure = exc
+
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        state = _state(con)
+        if failure is not None:
+            state["failures"] += 1
+            wait = max(_backoff(state["failures"]), _asked_wait(failure))
+            state["retry_at"] = time.time() + wait
+            print(f"weather: lookup failed ({type(failure).__name__}), "
+                  f"next try in {wait / 3600:.0f} h", flush=True)
+        else:
+            state["failures"], state["retry_at"] = 0, 0
+            if temps:
+                state["cells"].pop(cell, None)
+            else:
+                failures = state["cells"].get(cell, (0, 0))[0] + 1
+                state["cells"][cell] = [failures, time.time() + _backoff(failures)]
+        _save(con, state)
+        con.executemany(
+            "INSERT OR REPLACE INTO weather_cache"
+            " (day, hour, lat_r, lon_r, temp_f) VALUES (?,?,?,?,?)",
+            [(day, h, lat_r, lon_r, v) for h, v in temps.items()])
+        con.commit()
+    except sqlite3.OperationalError:
+        con.rollback()  # busy: the request is counted, the answer is lost
+    return temps or None
 
 
 def fill_days(con, limit=5):
     """Cache weather for past days that have readings but no weather yet.
 
     At most `limit` days per call, so a long history fills in over many
-    polls. Stops at the first failure and backs off within this process;
-    the random order keeps one bad day from blocking the
-    others. Commits after each day: no write lock is held while fetching.
+    polls. Stops at the first failure; the random order keeps one bad day
+    from blocking the others. Does nothing with WATTSON_PARKED_DAY_WEATHER=0.
     """
-    if _neg.get("fill", 0) > time.time() - _NEG_TTL:
+    if not PARKED_DAY_WEATHER:
+        return 0
+    state = _state(con)
+    if not _allowed(state, parked=True):
         return 0
     first = con.execute("SELECT MIN(ts) FROM snapshots").fetchone()[0]
     if first is None:
@@ -129,9 +238,10 @@ def fill_days(con, limit=5):
             (start, end)).fetchone()
         if spot is None:
             continue
-        if not _cache_day(con, day.isoformat(), round(spot[0], 1), round(spot[1], 1)):
-            _neg["fill"] = time.time()
+        at = day.isoformat(), round(spot[0], 1), round(spot[1], 1)
+        if _waiting(state["cells"].get(_cell(*at), (0, 0))[1]):
+            continue
+        if not _cache_day(con, *at, parked=True):
             break
-        con.commit()
         filled += 1
     return filled
