@@ -177,6 +177,7 @@ def main() -> None:
     except Exception:
         pass
 
+    _fill_weather()
     import analyze
     trips, drains, charges, errands = analyze.derive()
 
@@ -417,11 +418,26 @@ def burst_main(minutes: float = 48, interval: float = 120,
             traceback.print_exc()
 
 
+def _fill_weather():
+    """Outside temperatures for days without a drive (Battery health).
+
+    Fail-soft: weather must never break or slow the poll loop.
+    """
+    try:
+        import weather
+        from db import connect
+        with connect() as con:
+            weather.fill_days(con)
+    except Exception:
+        pass
+
+
 def _derive_and_report():
     """Run analyze.derive() + report.generate().
 
     Shared by the burst loop (every poll), burst finish, and --derive-only.
     """
+    _fill_weather()
     import analyze
     trips, drains, charges, errands = analyze.derive()
     import report

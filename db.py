@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS places(
 );
 
 -- Ambient temperature cache for trips (Open-Meteo, hourly): one row per
--- (local day, hour, ~11 km cell). Filled on demand by weather.temp_for_trip.
+-- (local day, hour, ~11 km cell). Filled on demand by weather.temp_for_trip
+-- and, for days without a drive, by weather.fill_days.
 CREATE TABLE IF NOT EXISTS weather_cache(
     day TEXT NOT NULL,
     hour INTEGER NOT NULL,
