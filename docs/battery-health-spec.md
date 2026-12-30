@@ -18,6 +18,7 @@ from many owners, so the report also has an anonymized export.
 | `capacity_kwh` | every poll | The car's own estimate (`batteryCapacity`). Not a measurement, and not usable capacity. |
 | `range_mi / soc` | every poll | Implied full range. |
 | `odometer` | every poll | Meters, so capacity can also be plotted per mile. |
+| `sw_version` | every poll, if the car sends it | Installed software (`otaCurrentVersion`), from when Wattson began recording it. Not yet confirmed on a live R2. |
 | Ambient temperature | `weather_cache`, `trips.temp_f` | Outside air from Open-Meteo, not the car. |
 
 Not available: pack temperature, cell voltages, charge counters, cycle count,
@@ -26,7 +27,8 @@ state of health, pack size and trim.
 Three consequences:
 
 - **We only see the estimate.** The car can revise it without the pack
-  changing, and a steady bias looks exactly like wear.
+  changing, and a steady bias looks exactly like wear. A software update may
+  change how the car works the estimate out, so the version is recorded.
 - **Implied range may not be independent evidence.** On the R2 data checked so
   far the two indexes match within a few tenths of a percent, which suggests
   the car works range out from the same capacity estimate. Both falling
@@ -37,7 +39,8 @@ Three consequences:
 
 ## Method
 
-`battery_health.py` holds pure functions; only `load()` reads the database.
+`battery_health.py` holds pure functions; only its "database" section reads
+and saves.
 
 1. **Clean.** Drop impossible readings (`readings.drop_glitches`), capacity
    that is zero or missing, and repeats of one cached reading while the car
@@ -51,7 +54,7 @@ Three consequences:
    cell, else the nearest cached cell within about 0.5 degrees, else the
    nearest trip within 12 hours, else none. Weather used to be fetched only
    for drives; the poller now also fills in parked days, a few per poll, from
-   the same source with the same rounded location.
+   the same source with the same rounded location (see "Weather lookups").
 5. **Fit.** Least squares on weekly points:
    `capacity = a + b * years + c * temperature`. `b` is the
    temperature-adjusted trend. The raw trend is the same fit without
@@ -65,9 +68,41 @@ Three consequences:
 6. **Mileage.** The same fit against odometer per 10,000 miles, once 1,000
    miles are covered. Time and miles rise together, so this is another view of
    the same loss, not an extra one.
+7. **Software updates.** See below. Shifts that came with an update are taken
+   out before steps 5 and 6.
 
 "Now" is the median of the last seven days with data, not the latest poll: a
 single reading can sit a percent or more away from it.
+
+## Software updates
+
+Wear is gradual. A jump in the estimate within days of an update is more
+likely the car working it out differently. Around each version change, the
+report looks four weeks either way for the jump that best fits on top of a
+straight line. It is put down to the update when all of these hold:
+
+- it is within 7 days of the day the new version was first seen;
+- it is at least 1% of the baseline, and its 95% interval excludes zero;
+- it is at least 1.25 times the biggest jump the same estimate makes away from
+  any update;
+- the weather did not turn 8°F or more in the same direction.
+
+The report then says: "Software changed to X around <date>; capacity estimate
+shifted by Y kWh — may be a BMS recalibration, not wear." The verdict and the
+adjusted trend leave the shift out, and confidence drops one level because its
+size is an estimate. Current capacity, the raw trend and the export stay as the
+car reported them. If a loss shows only once a shift is taken out, the verdict
+is "too early", not a loss.
+
+The timing is a coincidence test, not proof. A real fault that begins in the
+week of an update would be described as a possible recalibration. The chart
+marks every version change, whether or not the estimate moved.
+
+There is no history from before Wattson recorded versions, and the first
+version seen is not a change. If the car sends no version, none of this
+applies and the rest of the report is unaffected. If Rivian rejects the field,
+the poll is repeated once without it and the field is left out for 7 days
+(1 hour if the error did not clearly name it) before being tried again.
 
 ## Verdicts
 
@@ -75,6 +110,7 @@ single reading can sit a percent or more away from it.
 | --- | --- |
 | Not enough data yet | Under 90 days or 8 weeks; or temperature known for too few weeks; or it varied under 15°F with less than a year of data |
 | Too early to separate cold from wear | Time and temperature moved together (correlation above 0.8); or the interval is too wide; or there is a loss but the three fits disagree, or there is under a year of data and the last five weeks are more than 5°F colder than the first five |
+| Too early to separate software from wear | A loss shows only after taking out a shift that came with an update |
 | Consistent with cold weather | Capacity clearly follows temperature and no clear loss is left after adjusting |
 | Capacity estimate is falling | In all three fits the interval is entirely below zero and the estimated decline is at least 1% a year. This does not prove wear |
 | Capacity estimate is stable | The adjusted trend is above -1% a year, with an interval within 3% either way |
@@ -89,25 +125,56 @@ decline is inconclusive without all three fits.
 Confidence is a rule of thumb about the trend, not a probability of wear.
 It follows the fitted span: low under 180 days, medium under a year, high
 after that, and one step lower when the interval is wide or temperatures are
-patchy. With less than a year, every verdict says to check again next spring:
+patchy, and another step lower when a software shift was taken out. With less than a year, every verdict says to check again next spring:
 seasonal loss comes back, wear does not.
 
 ### How often it is wrong
 
-From 300 simulated packs per case (20°F seasonal swing either way, noisy
-weather and estimates):
+`python tools/battery_health_sim.py` tries the rules on made-up packs with
+fixed seeds and prints these tables. Each case is 300 packs that start tracking
+in October and 300 that start in April; a range covers the two. Weather swings
+20°F either way. A steady estimate scatters by 0.3 kWh a day; a wandering one
+also drifts by 0.6 kWh for about three weeks at a time.
 
-| Simulated pack | Result |
-| --- | --- |
-| Healthy, reacts to cold at once or only to real cold | Called a loss in at most 1% of runs |
-| Healthy, no reaction to cold | Called a loss in at most 2% |
-| Healthy, trails the weather by two weeks | Called a loss in at most 5%, worst near 210 days |
-| Losing 3% a year, 200 days | Found in 17-80%, otherwise mostly "too early" |
-| Losing 3% a year, 400 days | Found in 31-100% |
+| Simulated pack | Days | Called a loss: steady estimate | wandering estimate |
+| --- | ---: | ---: | ---: |
+| Healthy, no reaction to cold | 120 | 0% | 0% |
+| Healthy, no reaction to cold | 210 | 0% | 0-5% |
+| Healthy, no reaction to cold | 300 | 0% | 0-1% |
+| Healthy, no reaction to cold | 400 | 0% | 1% |
+| Healthy, reacts to cold at once | 120 | 0% | 0% |
+| Healthy, reacts to cold at once | 210 | 0% | 0-1% |
+| Healthy, reacts to cold at once | 300 | 0% | 0% |
+| Healthy, reacts to cold at once | 400 | 0% | 0-2% |
+| Healthy, reacts only below 55°F | 120 | 0% | 0% |
+| Healthy, reacts only below 55°F | 210 | 0% | 0-3% |
+| Healthy, reacts only below 55°F | 300 | 0% | 0-1% |
+| Healthy, reacts only below 55°F | 400 | 0% | 0-1% |
+| Healthy, trails the weather by two weeks | 120 | 0% | 0% |
+| Healthy, trails the weather by two weeks | 210 | 0% | 0-3% |
+| Healthy, trails the weather by two weeks | 300 | 0% | 0% |
+| Healthy, trails the weather by two weeks | 400 | 0% | 0-3% |
+| Losing 3% a year, reacts to cold at once | 120 | 0% | 0% |
+| Losing 3% a year, reacts to cold at once | 210 | 2-90% | 1-25% |
+| Losing 3% a year, reacts to cold at once | 300 | 0-98% | 0-24% |
+| Losing 3% a year, reacts to cold at once | 400 | 100% | 60-74% |
 
-The low ends are estimates that wander for weeks at a time. The rules lean
-towards "too early" on purpose. These figures describe the simulation, not
-real packs.
+The low ends at 210 and 300 days are packs tracked from April: their loss and
+the cooling season run together, so they get "too early" until the next spring.
+
+Healthy packs with software updates:
+
+| Healthy pack, 300 days | Shift reported: steady estimate | wandering estimate | Called a loss: steady | wandering |
+| --- | ---: | ---: | ---: | ---: |
+| One update, no jump | 0% | 0% | 0% | 0% |
+| Monthly updates, no jump | 1-2% | 7-8% | 0% | 0% |
+| One update, estimate drops 1.0 kWh | 25-28% | 4-5% | 0% | 0-5% |
+| One update, estimate drops 1.5 kWh | 71-83% | 14-19% | 0-1% | 0-7% |
+| One update, estimate drops 2.5 kWh | 90-97% | 63-70% | 0% | 0-6% |
+
+Small shifts are often missed, more so when the estimate wanders. The rules
+lean towards "too early", and towards not blaming software, on purpose. These
+figures describe the simulation, not real packs.
 
 Capacity and range are also compared: both falling, only range falling
 (points to the car's efficiency guess), or only capacity falling.
@@ -118,7 +185,9 @@ Capacity and range are also compared: both falling, only range falling
   week, raw and adjusted trends, the verdict, a short explanation, and a chart
   of raw vs adjusted capacity. Yearly rates stay hidden until there is enough
   data: a few weeks scaled to a year gives alarming, meaningless numbers.
-- **Studio:** the verdict in the Energy panel, linking to Classic.
+  The current software version is shown, and updates are ticks on the chart.
+- **Studio:** the verdict, software version and any software shift in the
+  Energy panel, linking to Classic.
 - **Command line:** `python battery_health.py` prints the report.
 
 ## Export
@@ -129,7 +198,13 @@ is only downloaded; Wattson never sends it anywhere.
 
 One row per week: `model`, `pack`, `trim`, `week_start`,
 `odometer_bucket_mi` (rounded down to 1,000), `capacity_kwh_median`,
-`implied_range_mi_median`, `ambient_temp_f_median` (nearest 5°F), `n_samples`.
+`implied_range_mi_median`, `ambient_temp_f_median` (nearest 5°F), `n_samples`,
+`sw_version`, `sw_changed`. `sw_version` is the version at the end of the week
+(the only one in most weeks). `sw_changed` is 1 when a version was first seen
+that week, else 0; both are empty while no version is known, and the first
+known version is not a change. Only the version number is exported; Wattson
+never asks for the build hash.
+
 The JSON form carries `schema: 1` and the vehicle fields once. `model` is R2,
 R1T, R1S or unknown. `pack` and `trim` are empty: Wattson does not have them.
 
@@ -138,13 +213,50 @@ than a week. Temperatures are rounded because a precise weekly series could be
 matched to weather records and hint at a region. Rounding makes that harder,
 not impossible, so treat the file as low-risk rather than untraceable.
 
+## Weather lookups
+
+Trips and parked days get their temperature from Open-Meteo, one request per
+day and place. They share a limit of 100 requests a day
+(`WATTSON_WEATHER_DAILY_REQUESTS`; 0 stops them all), with a quarter kept for
+trips. When Open-Meteo cannot be reached, is overloaded or refuses, both wait
+an hour, then two, up to a day, or as long as it asks. When one day and place
+has no data, only that one waits. The count and the waits are in the `meta`
+table, so a restart does not reset them. `WATTSON_PARKED_DAY_WEATHER=0` turns
+off lookups for days without a drive; the report then has fewer weeks with a
+temperature and may stay at "not enough data".
+
+## Speed
+
+The `battery_days` table keeps the figures for each day, so a publish or export
+does not read every snapshot again. A day is worked out again when readings or
+temperatures arrive for it; the result always equals a full read. The poller
+saves them; exports and the command line only read. Editing old snapshots by
+hand is not noticed: delete the `battery_days` row from `meta` afterwards.
+
+`python tools/battery_health_bench.py` times this on a made-up database:
+
+| Snapshots | Step | Before | After |
+| ---: | --- | ---: | ---: |
+| 65,000 | Publish after a poll | 0.81 s | 0.41 s |
+| 65,000 | of which Battery health | 0.142 s | 0.005 s |
+| 65,000 | Export | 0.135 s | 0.002 s |
+| 500,000 (3 years) | Publish after a poll | 30.9 s | 3.1 s |
+| 500,000 (3 years) | of which Battery health | 1.13 s | 0.02 s |
+| 500,000 (3 years) | Export | 1.13 s | 0.013 s |
+
+Most of the 30 s was the idle history rereading every snapshot for each drive.
+
+The rest of a publish (trips, charts, idle history) still reads the whole
+history, as it did before Battery health.
+
 ## Limitations
 
 - A straight line is a simplification. Packs usually lose more early on, and
   the response to cold is not linear.
 - The approximate 95% intervals account for scatter and estimated lag-one
   correlation, not bias, missing observations or choosing the best fit.
-- A one-off recalibration by the car can look like a trend for months.
+- A one-off recalibration by the car can look like a trend for months. Only
+  larger ones that come with a recorded software update are recognised.
 - Comparing models needs similar age, mileage, climate and software. The
   export makes that possible; it does not do it.
 - Wattson has not been checked against R1 data.

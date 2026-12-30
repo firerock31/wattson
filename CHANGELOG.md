@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no VIN, name, location or time of day. Download it from the card,
   `/api/battery-health.csv` or `/api/battery-health.json`, or run
   `python battery_health.py --export csv`. Wattson never sends it anywhere.
+- The car's software version is recorded with every poll, if the car reports
+  it. Battery health marks updates on its chart. When the capacity estimate
+  jumps with an update, it says so and leaves the jump out of the trend: that
+  may be a recalibration, not wear. The export has the version for each week.
+  Versions from before this release are not known.
+- `WATTSON_WEATHER_DAILY_REQUESTS` limits weather lookups per day (default
+  100), and `WATTSON_PARKED_DAY_WEATHER=0` turns them off for days without a
+  drive.
 
 ### Changed
 - Outside temperature is now also looked up for days without a drive, a few
@@ -27,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receives the date and a location rounded to about 11 km. Temperatures
   older than about three months, which used to be unavailable, now come from
   its archive.
+- After a failed weather lookup, Wattson waits an hour, then longer each time,
+  up to a day. Restarting it no longer starts over.
+- Building the dashboard is much faster with years of history.
 
 ## [0.15.3] - 2026-12-07
 ### Changed
