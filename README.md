@@ -210,9 +210,10 @@ the fuel savings, phantom drain charts, and CSV export below.
   watts as the primary metric, drawn as a real-time timeline on short ranges,
   with a running estimate while the car is parked and awake/asleep labels on
   closed parks
-- **Battery health**, whether the pack is losing capacity or just feeling
-  the cold: the trend with outside temperature taken out, a verdict that says
-  how sure it is, and an anonymized export for comparing cars
+- **Battery health** tracks the car's capacity estimate against outside
+  temperature. It cannot measure wear directly. Weather lookups send
+  Open-Meteo the date and location rounded to 0.1 degrees, including parked
+  days. The weekly export omits identifiers but may still hint at a region
   ([how it works](docs/battery-health-spec.md))
 - **Tire pressure tile**, per-tire pressures in the hero grid, amber/red
   warnings relative to your door-jamb placard pressure
@@ -409,8 +410,8 @@ hero. (Optional; the layout holds without it.)
 - `studio/`, Wattson Studio: the interactive dashboard (`studio/web/`) and
   its data export (`studio/export.py`); see [studio/README.md](studio/README.md)
 - `auth.py`, one-time Rivian account linking
-- `battery_health.py`, capacity trend with cold weather taken out, and its
-  anonymized export (`python battery_health.py --export csv`)
+- `battery_health.py`, temperature-adjusted capacity estimates and weekly
+  export (`python battery_health.py --export csv`)
 - `geocode.py`, `weather.py`, location names and ambient temperatures
 - `gasprice.py`, weekly EIA gas prices for the area nearest home, fetched at most once a day
 - `api.py`, records what you paid per kWh at DC fast chargers

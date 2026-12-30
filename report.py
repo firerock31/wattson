@@ -608,7 +608,7 @@ def _battery_health_html(health: dict | None) -> str:
     # The static demo has no API to serve the file.
     export = ("" if os.environ.get("WATTSON_DEMO") else
               '<a href="/api/battery-health.csv" class="dim14">'
-              'Export anonymized CSV</a>')
+              'Export weekly CSV</a>')
     verdict = battery_health.headline(health)
     if health["confidence"]:
         verdict += f" ({health['confidence']} confidence)"
@@ -624,25 +624,26 @@ def _battery_health_html(health: dict | None) -> str:
         return (f'<div class="stat"><div class="k">{label}</div>'
                 f'<div class="v">{value}</div><div class="s">{sub}</div></div>')
 
-    too_short = f"needs {battery_health.MIN_SPAN_DAYS} days of data"
+    too_short = (f"needs {battery_health.MIN_SPAN_DAYS} days"
+                 f" and {battery_health.MIN_WEEKS} weeks with readings")
     ready = battery_health.show_rates(health)
     miles = health["per_10k_mi"]
     rng = health["range_change_pct"]
     series = [(week.strftime("%b %d"), raw, adjusted) for week, raw, adjusted
               in battery_health.adjusted_series(health)]
-    chart = (_pack_svg(series, "100 = first week, by week",
-                       ("As reported", "Adjusted to first-week temperature"))
+    chart = (_pack_svg(series, "100 = baseline, weeks with weather only",
+                       ("As reported", "Adjusted to first known temperature"))
              if ready and len(series) > 1 else "")
     return (
         f'<div class="card" id="battery-health"><h3 class="row">'
         f'<span>Battery health</span>{export}</h3>'
         f'<div class="sub">{_esc(verdict)}</div>'
         '<div class="grid2">'
-        '<div class="stat"><div class="k">Capacity, last 7 days</div>'
+        '<div class="stat"><div class="k">Estimated capacity, last 7 days with data</div>'
         f'<div class="v">{health["now_kwh"]:.1f}<small> kWh</small></div>'
         f'<div class="s">{health["change_pct"]:+.1f}% vs first week'
         f' ({health["baseline_kwh"]:.1f})</div></div>'
-        '<div class="stat"><div class="k">Implied range, last 7 days</div>'
+        '<div class="stat"><div class="k">Implied range, last 7 days with data</div>'
         + (f'<div class="v">{health["now_range_mi"]:.0f}<small> mi</small></div>'
            f'<div class="s">{rng:+.1f}% vs first week'
            f' ({health["baseline_range_mi"]:.0f})</div></div>'
@@ -650,7 +651,7 @@ def _battery_health_html(health: dict | None) -> str:
            '<div class="v">-</div><div class="s">no reading above'
            f' {battery_health.MIN_RANGE_SOC:.0f}% battery</div></div>')
         + trend("Trend as reported", health["raw"], too_short)
-        + trend("Trend without weather", health["adjusted"],
+        + trend("Temperature-adjusted trend", health["adjusted"],
                 "cannot be separated yet" if ready else too_short)
         + '</div>' + chart
         + "".join(f'<p class="note">{_esc(line)}</p>'

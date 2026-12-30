@@ -99,7 +99,8 @@ class VerdictTests(unittest.TestCase):
     def test_steady_decline_across_temperatures_is_a_loss(self):
         r = bh.analyze_days(pack_days(400, loss_pct=4, cold_kwh=0.03))
         self.assertEqual(r["verdict"], "loss")
-        self.assertEqual(bh.headline(r), "Likely real capacity loss")
+        self.assertIn("estimate", bh.headline(r))
+        self.assertIn("could reflect wear", bh.explain(r)[0])
         value, low, high = r["adjusted"]["pct"]
         self.assertTrue(low < -4 < high, (low, high))
         self.assertAlmostEqual(r["adjusted"]["kwh"][0],
@@ -153,7 +154,12 @@ class VerdictTests(unittest.TestCase):
         r = bh.analyze_days(pack_days(400, range_loss_pct=6))
         self.assertEqual(r["pattern"], "range_only")
         self.assertEqual(r["verdict"], "stable")
-        self.assertIn("not the pack", " ".join(bh.explain(r)))
+        self.assertIn("may have changed", " ".join(bh.explain(r)))
+
+    def test_unequal_gains_are_not_described_as_declines(self):
+        r = bh.analyze_days(pack_days(400, loss_pct=-5, range_loss_pct=3))
+        self.assertGreater(r["range_change_pct"], 0)
+        self.assertNotIn("fell", " ".join(bh.explain(r)))
 
     def test_range_that_mirrors_capacity_does_not_confirm_a_loss(self):
         r = bh.analyze_days(pack_days(400, loss_pct=4))
@@ -353,7 +359,7 @@ class DashboardTests(DatabaseCase):
         card = self.card()
         self.assertIn("Consistent with cold weather (medium confidence)", card)
         self.assertIn("% / year", card)
-        self.assertIn("Adjusted to first-week temperature", card)
+        self.assertIn("Adjusted to first known temperature", card)
         self.assertIn("/api/battery-health.csv", card)
 
     def test_short_history_shows_no_yearly_rate_or_chart(self):

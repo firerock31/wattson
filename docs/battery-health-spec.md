@@ -76,8 +76,8 @@ single reading can sit a percent or more away from it.
 | Not enough data yet | Under 90 days or 8 weeks; or temperature known for too few weeks; or it varied under 15°F with less than a year of data |
 | Too early to separate cold from wear | Time and temperature moved together (correlation above 0.8); or the interval is too wide; or there is a loss but the three fits disagree, or there is under a year of data and the last five weeks are more than 5°F colder than the first five |
 | Consistent with cold weather | Capacity clearly follows temperature and no clear loss is left after adjusting |
-| Possible / Likely real capacity loss | In all three fits the interval is entirely below zero and the loss is at least 1% a year. "Possible" while confidence is low |
-| Stable | The adjusted trend is above -1% a year, with an interval within 3% either way |
+| Capacity estimate is falling | In all three fits the interval is entirely below zero and the estimated decline is at least 1% a year. This does not prove wear |
+| Capacity estimate is stable | The adjusted trend is above -1% a year, with an interval within 3% either way |
 
 Temperature readings must span at least 90 calendar days. If they span less
 than 365 days, a loss also requires weather in each of the first and last
@@ -86,7 +86,8 @@ Missing weeks do not extend the five-week lag window. After a year with
 under 15°F of variation the raw trend can support a stable verdict, but a
 decline is inconclusive without all three fits.
 
-Confidence follows the span: low under 180 days, medium under a year, high
+Confidence is a rule of thumb about the trend, not a probability of wear.
+It follows the fitted span: low under 180 days, medium under a year, high
 after that, and one step lower when the interval is wide or temperatures are
 patchy. With less than a year, every verdict says to check again next spring:
 seasonal loss comes back, wear does not.
@@ -141,7 +142,8 @@ not impossible, so treat the file as low-risk rather than untraceable.
 
 - A straight line is a simplification. Packs usually lose more early on, and
   the response to cold is not linear.
-- The interval covers scatter in the estimate, not bias in it.
+- The approximate 95% intervals account for scatter and estimated lag-one
+  correlation, not bias, missing observations or choosing the best fit.
 - A one-off recalibration by the car can look like a trend for months.
 - Comparing models needs similar age, mileage, climate and software. The
   export makes that possible; it does not do it.

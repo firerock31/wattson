@@ -7,15 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-- Battery health, a new Classic card that answers whether the pack is losing
-  capacity or just feeling the cold. It compares the last week with your
-  first, separates the part of any drop that follows outside temperature,
+- Battery health, a new Classic card that tracks the car's capacity estimate,
+  not measured wear. It compares the last seven days with readings to the
+  first seven, estimates how the trend relates to outside temperature,
   and gives a verdict with a confidence level. It needs about 90 days and
   some change of season; until then it says so. Studio shows the verdict in
   its energy panel, and `python battery_health.py` prints the report. See
   [docs/battery-health-spec.md](docs/battery-health-spec.md) for the method
   and its limits.
-- An anonymized battery export, for comparing cars between owners: weekly
+- A battery export for comparing cars between owners: weekly
   capacity, implied range, outside temperature and mileage, all rounded,
   with no VIN, name, location or time of day. Download it from the card,
   `/api/battery-health.csv` or `/api/battery-health.json`, or run

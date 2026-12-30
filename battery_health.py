@@ -285,9 +285,9 @@ def _rate(result, baseline):
 def _compare(capacity_pct, range_pct) -> str | None:
     if range_pct is None:
         return None
-    if range_pct - capacity_pct <= -PATTERN_PCT:
+    if range_pct <= -PATTERN_PCT and range_pct - capacity_pct <= -PATTERN_PCT:
         return "range_only" if capacity_pct > -PATTERN_PCT else "range_more"
-    if capacity_pct - range_pct <= -PATTERN_PCT:
+    if capacity_pct <= -PATTERN_PCT and capacity_pct - range_pct <= -PATTERN_PCT:
         return "capacity_only" if range_pct > -PATTERN_PCT else "capacity_more"
     if capacity_pct <= -PATTERN_PCT and range_pct <= -PATTERN_PCT:
         return "together"
@@ -471,9 +471,8 @@ def headline(r: dict) -> str:
         "insufficient": "Not enough data yet",
         "inconclusive": "Too early to separate cold from wear",
         "seasonal": "Consistent with cold weather",
-        "loss": ("Possible real capacity loss" if r["confidence"] == "low"
-                 else "Likely real capacity loss"),
-        "stable": "Stable",
+        "loss": "Capacity estimate is falling",
+        "stable": "Capacity estimate is stable",
     }[r["verdict"]]
 
 
@@ -506,23 +505,21 @@ def explain(r: dict) -> list[str]:
         "no_spread": ("Weekly temperatures varied by only "
                       f"{r['temp_spread_f']:.0f}\u00b0F, too little to measure "
                       "what cold does to this pack."),
-        "confounded": ("The weather changed steadily in one direction over "
-                       "the whole period, so cold and age would look the same "
-                       "in this data. Warmer weeks will separate them."),
+        "confounded": ("Temperature and time moved too closely together to "
+                       "tell their effects apart."),
         "still_cold": ("The estimate has fallen by more than this simple model "
                        "puts down to cold, but recent weeks are still colder "
-                       "than when tracking started. If capacity comes back with "
-                       "the warmth, it was not wear."),
+                       "than when tracking started. Check again after it warms up."),
         "depends": ("The estimate is falling, but whether cold explains it "
                     "depends on how quickly and how strongly cold acts on this "
                     "pack, which the data cannot settle yet."),
-        "wide": ("The adjusted trend is still too uncertain to call either "
+        "wide": ("The trend is still too uncertain to call either "
                  "way."),
         "tracks_temp": ("The car's capacity estimate falls when it is colder, "
                         "and after allowing for that there is no clear loss "
                         "over time."),
-        "adjusted": ("The car's capacity estimate is still falling after "
-                     "allowing for temperature."),
+        "adjusted": ("The decline persists after adjusting for outside temperature. "
+                     "It could reflect wear or a change in how the car estimates capacity."),
         "unmatched": ("Some temperatures are missing from the first or last "
                       "five weeks, so we cannot compare those periods yet."),
         "flat": "The car's capacity estimate shows no meaningful loss.",
@@ -531,28 +528,24 @@ def explain(r: dict) -> list[str]:
     if r["verdict"] in ("seasonal", "stable"):
         low = (r["adjusted"] or r["raw"])["pct"][1]
         if low <= -MATERIAL_PCT:
-            out.append(f"A real loss of up to {-low:.1f}% a year cannot be "
-                       "ruled out.")
+            out.append(f"The trend interval includes a decline of {-low:.1f}% a year.")
     pattern = {
-        "range_only": ("Implied range fell but capacity did not, which points "
-                       "to the car's efficiency guess, not the pack."),
-        "range_more": ("Implied range fell more than capacity, so part of the "
-                       "range drop is the car's efficiency guess."),
-        "capacity_only": ("Capacity fell but implied range did not, which "
-                          "suggests the car revised its estimate."),
-        "capacity_more": ("Capacity fell more than implied range, so the car "
-                          "may have revised its estimate."),
+        "range_only": ("Implied range fell more than the capacity estimate. "
+                       "The car's efficiency estimate may have changed."),
+        "range_more": "Implied range fell more than the capacity estimate.",
+        "capacity_only": "The capacity estimate fell more than implied range.",
+        "capacity_more": "The capacity estimate fell more than implied range.",
     }.get(r["pattern"])
     if pattern:
         out.append(pattern)
-    elif r["coupled"]:
+    if r["coupled"]:
         out.append("Implied range mirrors capacity almost exactly, so the car "
                    "probably works it out from the same estimate. It does not "
                    "confirm a loss.")
+    elif r["range_change_pct"] is not None:
+        out.append("Implied range may use the same estimate, so it cannot independently confirm wear.")
     if r["span_days"] < FULL_YEAR_DAYS:
-        out.append("This is less than a full year of data, so check again "
-                   "next spring: loss from cold comes back as it warms up, "
-                   "wear does not.")
+        out.append("Check again next spring: a cold-weather dip may reverse as it warms up.")
     return out
 
 
@@ -564,7 +557,7 @@ def text_report(r: dict | None) -> str:
              f"Data: {r['first_day']} to {r['last_day']}, {r['n_days']} days "
              f"with readings, temperature for {r['temp_weeks']} of "
              f"{r['n_weeks']} weeks",
-             f"Capacity: {r['now_kwh']:.1f} kWh over the last week of data, "
+             f"Estimated capacity: {r['now_kwh']:.1f} kWh over the last seven days with readings, "
              f"{r['change_pct']:+.1f}% vs {r['baseline_kwh']:.1f} at the start"]
     if r["range_change_pct"] is not None:
         lines.append(f"Implied full range: {r['now_range_mi']:.0f} mi, "
