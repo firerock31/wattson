@@ -224,6 +224,13 @@ class SoftwareShiftTests(unittest.TestCase):
                          else 40, cold_kwh=0.06)
         self.assertEqual(bh.analyze_days(updated(days, 100))["shifts"], [])
 
+    def test_a_jump_like_others_without_an_update_is_not_put_down_to_software(self):
+        days = updated(pack_days(300), 200, -1.8)
+        self.assertEqual(len(bh.software_shifts(days)), 1)
+        for d in days[80:120]:
+            d["capacity"] -= 1.8  # down, and back up, with no update
+        self.assertEqual(bh.software_shifts(days), [])
+
     def test_steady_loss_is_still_found_across_regular_updates(self):
         days = pack_days(400, loss_pct=4, cold_kwh=0.03)
         for i, d in enumerate(days):

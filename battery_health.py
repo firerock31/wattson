@@ -62,6 +62,7 @@ COLD_BELOW_F = 55.0         # threshold for a pack that only minds real cold
 SHIFT_REACH_DAYS = 7        # a jump this close to the update counts as its doing
 SHIFT_WINDOW_DAYS = 28      # days compared on either side of the update
 SHIFT_MIN_DAYS = 5          # days with readings needed on both sides of a jump
+SHIFT_OVER_USUAL = 1.25     # times the biggest jump seen away from updates
 SHIFT_TEMP_F = 8.0          # weather that turned this much may explain it instead
 
 # Saved daily figures (the battery_days table)
@@ -280,18 +281,34 @@ def _biggest_jump(days: list[dict]) -> tuple[int, tuple] | None:
     return best and (best[0], best[1]["slope"])
 
 
+def _usual_jump(days: list[dict], changes) -> float:
+    """The biggest jump (kWh) this estimate makes with no update near it."""
+    window, biggest = timedelta(days=SHIFT_WINDOW_DAYS), 0.0
+    middle = days[0]["day"] + window
+    while middle + window <= days[-1]["day"]:
+        near = [d for d in days if abs(d["day"] - middle) <= window]
+        jump = _biggest_jump(near)
+        if jump and all(abs((near[jump[0]]["day"] - changed).days) > SHIFT_REACH_DAYS
+                        for changed, _ in changes):
+            biggest = max(biggest, abs(jump[1][0]))
+        middle += window / 2
+    return biggest
+
+
 def software_shifts(days: list[dict]) -> list[dict]:
     """Jumps in the capacity estimate that came with a software update.
 
     Around each update, find the biggest jump. It counts when it is within a
-    week of the update, clearly not noise, at least MATERIAL_PCT, and the
-    weather did not turn the same way at the same time.
+    week of the update, clearly not noise, at least MATERIAL_PCT, bigger than
+    any jump this estimate makes without an update, and the weather did not
+    turn the same way at the same time.
     """
     changes, shifts = software_changes(days), []
     if not changes:
         return shifts
     floor = MATERIAL_PCT / 100 * mean(d["capacity"] for d in days[:BASELINE_DAYS])
     window = timedelta(days=SHIFT_WINDOW_DAYS)
+    usual = None
     # A jump hides a smaller one nearby, so look again after removing any.
     for _ in range(2):
         found = len(shifts)
@@ -313,6 +330,10 @@ def software_shifts(days: list[dict]) -> list[dict]:
                 turned = warmer[1] - warmer[0]
                 if turned * kwh > 0 and abs(turned) >= SHIFT_TEMP_F:
                     continue
+            if usual is None:
+                usual = _usual_jump(days, changes)
+            if abs(kwh) <= SHIFT_OVER_USUAL * usual:
+                continue
             at, version = min(changes, key=lambda c: abs(c[0] - day))
             shifts.append({"version": version, "changed": at, "day": day,
                            "kwh": kwh})
