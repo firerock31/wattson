@@ -815,6 +815,26 @@ class DashboardTests(DatabaseCase):
                 for line in (shown["note"], shown["software"], *shown["shifts"]):
                     self.assertIn(report._esc(line), card)
 
+    def test_studio_and_classic_show_the_same_figures_and_words(self):
+        self.seed(400, cold_kwh=0.06)
+        for version, day in (("2026.40.1", 0), ("2026.47.0", 100), ("2027.03.0", 250)):
+            self.install(version, day)
+        with db.connect() as con:
+            con.execute("UPDATE snapshots SET capacity_kwh = capacity_kwh - 3"
+                        " WHERE sw_version = '2027.03.0'")
+            expected = json.loads(json.dumps(bh.summary(bh.analyze_db(con))))
+        card = self.card()
+        shown = json.loads((self.page.parent / "telemetry.json").read_text())["battery_health"]
+        self.assertEqual(shown, expected)
+        self.assertEqual([v["key"] for v in shown["views"]], ["1M", "6M", "1Y", "All"])
+        self.assertTrue(shown["shifts"] and shown["earlier_updates"])
+        for text in (shown["capacity"]["change"], shown["range"]["change"],
+                     shown["adjusted"]["value"], shown["adjusted"]["note"],
+                     shown["raw"]["value"], shown["raw"]["note"], shown["baseline"],
+                     shown["adjusted_name"], shown["coverage"], shown["earlier_updates"],
+                     shown["note"], *shown["shifts"]):
+            self.assertIn(report._esc(text), card)
+
     def test_studio_does_not_analyze_on_its_own(self):
         self.seed(300)
         with mock.patch.object(bh, "analyze_db") as run:

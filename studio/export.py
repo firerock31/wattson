@@ -105,27 +105,13 @@ def gas_prices(fallback):
         return lambda day: fallback
 
 
-def battery_verdict(result):
-    """Classic's Battery health verdict, or None when it has nothing to say.
-
-    `result` is the analysis Classic was built from. Studio never runs its
-    own: a second run could see other data and reach another verdict.
-    """
-    import battery_health
-    return result and dict(verdict=battery_health.headline(result),
-                           confidence=result["confidence"],
-                           change_pct=round(result["change_pct"], 1),
-                           note=battery_health.explain(result)[0],
-                           software=battery_health.software_note(result),
-                           shifts=battery_health.shift_notes(result))
-
-
 def read_tracker(path, now, health=None):
     """Read Studio's data in one consistent, read-only transaction.
 
     Returns (state, day_paths). Optional columns read as null, so older
     Wattson databases still load.
     """
+    import battery_health
     from config import LOCAL_TZ
     from readings import drop_glitches, latest_reading
     from report import (CHARGE_TARGET_PCT, GAS_COMPARISON_KIND, GAS_COMPARISON_MPG, GAS_PRICE_FALLBACK,
@@ -224,7 +210,9 @@ def read_tracker(path, now, health=None):
             state["efficiency"] = db.execute(
                 "SELECT SUM(miles) / NULLIF(SUM(kwh_used), 0) FROM trips "
                 "WHERE miles IS NOT NULL AND kwh_used > 0").fetchone()[0]
-        state["battery_health"] = battery_verdict(health)
+        # Classic's analysis, not a second run: that could see other data and
+        # reach another verdict.
+        state["battery_health"] = battery_health.summary(health)
     state["timezone"] = LOCAL_TZ.key
     return state, day_paths
 

@@ -215,8 +215,12 @@ Capacity and range are also compared: both falling, only range falling
   alarming, meaningless numbers. Updates are dashed lines on the chart. The raw
   trend is the smaller figure, with a hint when cold and updates make its range
   very wide.
-- **Studio:** the verdict, software version and any software shift in the
-  Energy panel, linking to Classic.
+- **Studio:** a Battery health section in the Energy panel, with the same
+  figures, chart, verdict, trends and exports, but only the first line of the
+  explanation and any software shift. It links to Classic for the rest.
+- Both only lay out `battery_health.summary()`, from the one analysis run that
+  `report.generate()` makes per publish. Wording, rounding and chart points
+  belong there, not in either dashboard.
 - **Command line:** `python battery_health.py` prints the report.
 
 ## Export
