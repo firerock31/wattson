@@ -84,9 +84,10 @@ straight line. It is put down to the update when all of these hold:
 
 - it is within 7 days of the day the new version was first seen;
 - it is at least 1% of the baseline, and its 95% interval excludes zero;
-- it is at least 1.25 times the biggest jump the same estimate makes away from
+- it is more than 1.25 times the biggest jump the same estimate makes away from
   any update;
-- the weather did not turn 8°F or more in the same direction.
+- where temperatures are available on both sides, the weather did not turn
+  8°F or more in the same direction.
 
 The report then says: "Software changed to X around <date>; capacity estimate
 shifted by Y kWh — may be a BMS recalibration, not wear." The verdict and the
@@ -95,15 +96,18 @@ size is an estimate. Current capacity, the raw trend and the export stay as the
 car reported them. If a loss shows only once a shift is taken out, the verdict
 is "too early", not a loss.
 
-The timing is a coincidence test, not proof. A real fault that begins in the
+The timing is a coincidence test, not proof. The interval is for the selected
+jump, not corrected for searching multiple dates. A real fault that begins in the
 week of an update would be described as a possible recalibration. The chart
 marks every version change, whether or not the estimate moved.
 
 There is no history from before Wattson recorded versions, and the first
 version seen is not a change. If the car sends no version, none of this
 applies and the rest of the report is unaffected. If Rivian rejects the field,
-the poll is repeated once without it and the field is left out for 7 days
-(1 hour if the error did not clearly name it) before being tried again.
+Wattson keeps usable data returned alongside an error on that field, otherwise
+repeating the query once without it. A schema rejection or field error puts
+the field on hold for 7 days. An unexplained GraphQL error followed by a
+successful retry puts it on hold for 1 hour. A null version needs no retry.
 
 ## Verdicts
 
@@ -239,7 +243,8 @@ Trips and parked days get their temperature from Open-Meteo, one request per
 day and place. They share a limit of 100 requests a day
 (`WATTSON_WEATHER_DAILY_REQUESTS`; 0 stops them all), with a quarter kept for
 trips. When Open-Meteo cannot be reached, is overloaded or refuses, both wait
-an hour, then two, up to a day, or as long as it asks. When one day and place
+an hour, then two, up to a day. A numeric Retry-After can extend the wait
+up to that same cap. When one day and place
 has no data, only that one waits. The count and the waits are in the `meta`
 table, so a restart does not reset them. `WATTSON_PARKED_DAY_WEATHER=0` turns
 off lookups for days without a drive; the report then has fewer weeks with a

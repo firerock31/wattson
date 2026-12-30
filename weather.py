@@ -11,7 +11,7 @@ Both share one daily request limit (WATTSON_WEATHER_DAILY_REQUESTS) and
 one backoff, kept in the database's meta table so that a restart, or
 another process, does not start over:
 - When Open-Meteo is unreachable, overloaded or refuses us, everything
-  waits: an hour, then two, up to a day, or as long as it asks us to.
+  waits: an hour, then two, honoring numeric Retry-After up to a day.
 - When only one place and day has no answer, only that one waits.
 """
 import json
