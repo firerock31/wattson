@@ -36,7 +36,7 @@ GLITCH_MARGIN_S = 30 * 60
 def empty_state():
     return dict(mode="live", snapshot={}, tires={}, tire_ts=None, flags={},
                 series=[], trips=[], charges=[], drain=None, route=None,
-                efficiency=None, maps={}, errands=[])
+                efficiency=None, maps={}, errands=[], battery_health=None)
 
 
 def map_days(trips, tz, since=None):
@@ -103,6 +103,19 @@ def gas_prices(fallback):
         return lambda day: round(gasprice.saved_price(day, fallback, hist, weeks), 3)
     except Exception:
         return lambda day: fallback
+
+
+def battery_verdict(db):
+    """Classic's Battery health verdict, or None when it has nothing to say."""
+    import battery_health
+    try:
+        result = battery_health.analyze(battery_health.load(db))
+    except sqlite3.Error:  # a database from before the columns it needs
+        return None
+    return result and dict(verdict=battery_health.headline(result),
+                           confidence=result["confidence"],
+                           change_pct=round(result["change_pct"], 1),
+                           note=battery_health.explain(result)[0])
 
 
 def read_tracker(path, now):
@@ -209,6 +222,7 @@ def read_tracker(path, now):
             state["efficiency"] = db.execute(
                 "SELECT SUM(miles) / NULLIF(SUM(kwh_used), 0) FROM trips "
                 "WHERE miles IS NOT NULL AND kwh_used > 0").fetchone()[0]
+        state["battery_health"] = battery_verdict(db)
     state["timezone"] = LOCAL_TZ.key
     return state, day_paths
 

@@ -26,10 +26,12 @@ import json
 import math
 import os
 import time
+import traceback
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import battery_health
 from analyze import activity_segments
 from config import (HOME_LAT, HOME_LON,
                     ODOMETER_METERS_PER_UNIT,
@@ -537,10 +539,11 @@ def _battery_svg(series: list[tuple[str, float]]) -> str:
 
 
 def _pack_svg(series: list[tuple[str, float, float]],
-              baseline_label: str = "") -> str:
-    """Dual indexed trend: pack capacity vs implied full range, each = 100
-    at the fixed baseline (first week of data). series: (label, cap_idx,
-    range_idx).
+              baseline_label: str = "",
+              names=("Pack capacity", "Implied full range")) -> str:
+    """Dual indexed trend: pack capacity vs implied full range (or the pair
+    called `names`), each = 100 at the fixed baseline (first week of data).
+    series: (label, first_idx, second_idx).
 
     The y-axis is anchored at 100 on top and extends only downward (floor
     90 unless the data dips lower): for a degradation chart the only
@@ -586,9 +589,9 @@ def _pack_svg(series: list[tuple[str, float, float]],
     legend = (
         f'<div class="legend-row">'
         f'<span><span class="swatch dot-g"></span>'
-        f'Pack capacity</span>'
+        f'{_esc(names[0])}</span>'
         f'<span><span class="swatch dot-a"></span>'
-        f'Implied full range</span>'
+        f'{_esc(names[1])}</span>'
         + (f'<span class="faint">{_esc(baseline_label)}</span>'
            if baseline_label else "")
         + '</div>')
@@ -596,6 +599,65 @@ def _pack_svg(series: list[tuple[str, float, float]],
         f'<svg viewBox="0 0 {w} {h}" class="linechart" role="img">'
         + "".join(grid) + line(cap, GREEN) + line(rng, AMBER)
         + labels + "</svg>")
+
+
+def _battery_health_html(health: dict | None) -> str:
+    """The Battery health card: what battery_health.analyze() concluded."""
+    if health is None:
+        return ""
+    # The static demo has no API to serve the file.
+    export = ("" if os.environ.get("WATTSON_DEMO") else
+              '<a href="/api/battery-health.csv" class="dim14">'
+              'Export anonymized CSV</a>')
+    verdict = battery_health.headline(health)
+    if health["confidence"]:
+        verdict += f" ({health['confidence']} confidence)"
+
+    def trend(label, rate, missing):
+        if not battery_health.show_rates(health) or not rate:
+            value, sub = "-", missing
+        else:
+            pct, low, high = rate["pct"]
+            value = f"{pct:+.1f}<small>% / year</small>"
+            sub = (f"{low:+.1f} to {high:+.1f}% likely range"
+                   f"<br>{rate['kwh'][0]:+.1f} kWh / year")
+        return (f'<div class="stat"><div class="k">{label}</div>'
+                f'<div class="v">{value}</div><div class="s">{sub}</div></div>')
+
+    too_short = f"needs {battery_health.MIN_SPAN_DAYS} days of data"
+    ready = battery_health.show_rates(health)
+    miles = health["per_10k_mi"]
+    rng = health["range_change_pct"]
+    series = [(week.strftime("%b %d"), raw, adjusted) for week, raw, adjusted
+              in battery_health.adjusted_series(health)]
+    chart = (_pack_svg(series, "100 = first week, by week",
+                       ("As reported", "Adjusted to first-week temperature"))
+             if ready and len(series) > 1 else "")
+    return (
+        f'<div class="card" id="battery-health"><h3 class="row">'
+        f'<span>Battery health</span>{export}</h3>'
+        f'<div class="sub">{_esc(verdict)}</div>'
+        '<div class="grid2">'
+        '<div class="stat"><div class="k">Capacity, last 7 days</div>'
+        f'<div class="v">{health["now_kwh"]:.1f}<small> kWh</small></div>'
+        f'<div class="s">{health["change_pct"]:+.1f}% vs first week'
+        f' ({health["baseline_kwh"]:.1f})</div></div>'
+        '<div class="stat"><div class="k">Implied range, last 7 days</div>'
+        + (f'<div class="v">{health["now_range_mi"]:.0f}<small> mi</small></div>'
+           f'<div class="s">{rng:+.1f}% vs first week'
+           f' ({health["baseline_range_mi"]:.0f})</div></div>'
+           if rng is not None else
+           '<div class="v">-</div><div class="s">no reading above'
+           f' {battery_health.MIN_RANGE_SOC:.0f}% battery</div></div>')
+        + trend("Trend as reported", health["raw"], too_short)
+        + trend("Trend without weather", health["adjusted"],
+                "cannot be separated yet" if ready else too_short)
+        + '</div>' + chart
+        + "".join(f'<p class="note">{_esc(line)}</p>'
+                  for line in battery_health.explain(health))
+        + (f'<p class="note">By distance: {battery_health.fmt_rate(miles)}'
+           ' per 10,000 miles.</p>' if miles else "")
+        + '</div>')
 
 
 # ---------------------------------------------------------------- HTML
@@ -670,6 +732,7 @@ __TRIPS__
 </div>
 
 __PACKHEALTH__
+__BATTERYHEALTH__
 
 __CHARGING_BOTTOM__
 
@@ -1898,7 +1961,14 @@ def generate() -> None:
             "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 6")])
         snapshots = drop_glitches([dict(r) for r in con.execute(
             "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, charger_state"
-            ", cloud_sync_ts FROM snapshots ORDER BY ts")])
+            ", cloud_sync_ts, odometer, lat, lon FROM snapshots ORDER BY ts")])
+        try:
+            batteryhealth = _battery_health_html(battery_health.analyze(
+                battery_health.load(con, snapshots)))
+        except Exception:
+            # One card must not take the dashboard down with it.
+            traceback.print_exc()
+            batteryhealth = ""
         trips = [dict(r) for r in con.execute(
             "SELECT * FROM trips ORDER BY start_ts DESC LIMIT 60")]
         errands = [dict(r) for r in con.execute(
@@ -2046,9 +2116,10 @@ def generate() -> None:
     # only changes the window, never the meaning. Downsampled by range
     # (daily for 1M, weekly for 6M/1Y, weekly-or-monthly for All) because
     # pack degradation is a slow trend; fine granularity would only add
-    # noise. Both drifting down together = real degradation; only the
-    # range line falling = the car changed its efficiency guess, not the
-    # pack.
+    # noise. Only the range line falling = the car changed its efficiency
+    # guess, not the pack. Both falling together is NOT proof of
+    # degradation: the car seems to work range out from the same estimate,
+    # and cold lowers both. battery_health.py weighs that up.
     from statistics import median, mean
     cap_by_day, rng_by_day = {}, {}
     for s in snapshots:
@@ -2380,6 +2451,7 @@ def generate() -> None:
         "__TRENDTOGGLE__": trend_toggle,
         "__TRENDRANGES__": trend_bars,
         "__PACKHEALTH__": packhealth,
+        "__BATTERYHEALTH__": batteryhealth,
         "__TRENDNOTE__": trend_note,
         "__CHARGING_TOP__": charging_top,
         "__CHARGING_BOTTOM__": charging_bottom,

@@ -1155,6 +1155,17 @@ function renderDetails(quiet = false) {
           " hours parked</small>",
       );
     }
+    if (state?.battery_health) {
+      const h = state.battery_health;
+      body.insertAdjacentHTML(
+        "beforeend",
+        "<h3>Battery health</h3><p>" +
+          esc(h.verdict + (h.confidence ? ` (${h.confidence} confidence)` : "")) +
+          '</p><small class="footnote">' +
+          esc(h.note) +
+          '</small><p><a class="text-action" href="classic#battery-health">See the trend in Classic</a></p>',
+      );
+    }
     plot($("detail-chart"), 1, $("detail-chart-caption"));
   } else if (key === "tires") {
     body.innerHTML =
