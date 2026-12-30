@@ -2,7 +2,7 @@
 its login, the dashboard card, and weather for days without a drive."""
 from contextlib import closing, redirect_stdout
 import csv
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import io
 import json
 import math
@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import api
 import battery_health as bh
@@ -59,6 +60,20 @@ def snap(ts, **over):
 
 
 class VerdictTests(unittest.TestCase):
+    def test_known_trend_with_missing_weeks_uses_elapsed_years(self):
+        days = []
+        for i in range(60):
+            if 10 <= i < 20:
+                continue
+            temp = 40 + 10 * (i % 4)
+            days.append(dict(day=START + timedelta(weeks=i), temp_f=temp,
+                             capacity=95 - 2 * i * 7 / 365.25 + 0.06 * temp,
+                             range=None, odo_mi=None, n=1))
+        r = bh.analyze_days(days)
+        self.assertAlmostEqual(r["temp_effect"][0], 0.06)
+        self.assertAlmostEqual(r["adjusted"]["kwh"][0], -2)
+        self.assertAlmostEqual(r["adjusted"]["pct"][0], -200 / r["baseline_kwh"])
+
     def test_raw_decline_alone_cannot_establish_loss_even_after_a_year(self):
         days = pack_days(400, loss_pct=8)
         for d in days:
@@ -169,6 +184,13 @@ class VerdictTests(unittest.TestCase):
 
 class AggregationTests(unittest.TestCase):
     T0 = int(datetime(2026, 11, 2, 12, tzinfo=LOCAL_TZ).timestamp())
+
+    def test_week_boundary_is_local_midnight_after_fall_back(self):
+        monday = datetime(2026, 11, 2, 8, tzinfo=timezone.utc).timestamp()
+        samples = bh.usable_samples([snap(monday - 60), snap(monday)])
+        weeks = bh.weekly(bh.daily(samples, ZoneInfo("America/Los_Angeles")))
+        self.assertEqual([w["week"] for w in weeks],
+                         [date(2026, 10, 26), date(2026, 11, 2)])
 
     def test_bad_capacity_and_repeated_cached_readings_are_dropped(self):
         T0 = self.T0
@@ -292,8 +314,10 @@ class ExportTests(DatabaseCase):
         data = self.client.get("/api/battery-health.json").get_json()
         self.assertEqual(set(data), {"schema", "model", "pack", "trim", "weeks"})
         self.assertEqual((data["schema"], data["model"]), (1, "R2"))
+        fields = ["week_start", "odometer_bucket_mi", "capacity_kwh_median",
+                  "implied_range_mi_median", "ambient_temp_f_median", "n_samples"]
         for week in data["weeks"]:
-            self.assertEqual(tuple(sorted(week)), tuple(sorted(bh.EXPORT_FIELDS)))
+            self.assertEqual(set(week), set(fields))
             self.assertEqual(date.fromisoformat(week["week_start"]).weekday(), 0)
             self.assertEqual(week["odometer_bucket_mi"] % 1000, 0)
             self.assertEqual(week["ambient_temp_f_median"] % 5, 0)
@@ -304,7 +328,9 @@ class ExportTests(DatabaseCase):
         text = response.get_data(as_text=True)
         for private in ("SECRETPLACE", "41.2", "98.7", "98.8", ":"):
             self.assertNotIn(private, text)
-        rows = list(csv.DictReader(io.StringIO(text)))
+        reader = csv.DictReader(io.StringIO(text))
+        self.assertEqual(reader.fieldnames, ["model", "pack", "trim"] + fields)
+        rows = list(reader)
         self.assertEqual(len(rows), len(data["weeks"]))
         self.assertEqual(rows[0]["model"], "R2")
         self.assertIn("attachment", response.headers["Content-Disposition"])
