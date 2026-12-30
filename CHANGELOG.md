@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- Battery health, a new Classic card that answers whether the pack is losing
+  capacity or just feeling the cold. It compares the last week with your
+  first, separates the part of any drop that follows outside temperature,
+  and gives a verdict with a confidence level. It needs about 90 days and
+  some change of season; until then it says so. Studio shows the verdict in
+  its energy panel, and `python battery_health.py` prints the report. See
+  [docs/battery-health-spec.md](docs/battery-health-spec.md) for the method
+  and its limits.
+- An anonymized battery export, for comparing cars between owners: weekly
+  capacity, implied range, outside temperature and mileage, all rounded,
+  with no VIN, name, location or time of day. Download it from the card,
+  `/api/battery-health.csv` or `/api/battery-health.json`, or run
+  `python battery_health.py --export csv`. Wattson never sends it anywhere.
+
+### Changed
+- Outside temperature is now also looked up for days without a drive, a few
+  days per poll until your history is filled in. As for trips, Open-Meteo
+  receives the date and a location rounded to about 11 km. Temperatures
+  older than about three months, which used to be unavailable, now come from
+  its archive.
 
 ## [0.15.3] - 2026-12-07
 ### Changed
