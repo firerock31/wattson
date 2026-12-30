@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.16.0] - 2026-12-30
 ### Added
 - Battery health, a Classic card that replaces Pack health and tracks the car's capacity estimate,
   not measured wear. It compares the last seven days with readings to the
@@ -14,12 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   some change of season; until then it says so. Studio shows the same
   figures, chart and verdict in its energy panel, and `python battery_health.py` prints the report. See
   [docs/battery-health-spec.md](docs/battery-health-spec.md) for the method
-  and its limits.
+  and its limits. Contributed by @shanselman.
 - A battery export for comparing cars between owners: weekly
   capacity, implied range, outside temperature and mileage, all rounded,
   with no VIN, name, location or time of day. Download it from either dashboard,
   `/api/battery-health.csv` or `/api/battery-health.json`, or run
   `python battery_health.py --export csv`. Wattson never sends it anywhere.
+  Contributed by @shanselman.
 - The car's software version is recorded with every poll, if the car reports
   it. Battery health marks updates on its chart. When the capacity estimate
   jumps with an update, it says so and leaves the jump out of the trend: that
@@ -38,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a failed weather lookup, Wattson waits an hour, then longer each time,
   up to a day. Restarting it no longer starts over.
 - Building the dashboard is much faster with years of history.
+  Contributed by @shanselman.
 - Every link, request and redirect the dashboards make is now relative, so
   Wattson also works behind a proxy that serves it under a path, such as
   `https://example.com/wattson/`. This prepares for a Home Assistant

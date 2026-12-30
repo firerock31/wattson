@@ -18,7 +18,7 @@ from many owners, so the report also has an anonymized export.
 | `capacity_kwh` | every poll | The car's own estimate (`batteryCapacity`). Not a measurement, and not usable capacity. |
 | `range_mi / soc` | every poll | Implied full range. |
 | `odometer` | every poll | Meters, so capacity can also be plotted per mile. |
-| `sw_version` | every poll, if the car sends it | Installed software (`otaCurrentVersion`), from when Wattson began recording it. Not yet confirmed on a live R2. |
+| `sw_version` | every poll, if the car sends it | Installed software (`otaCurrentVersion`), from when Wattson began recording it. Seen on one live R2 so far. |
 | Ambient temperature | `weather_cache`, `trips.temp_f` | Outside air from Open-Meteo, not the car. |
 
 Not available: pack temperature, cell voltages, charge counters, cycle count,
