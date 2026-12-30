@@ -207,11 +207,14 @@ Capacity and range are also compared: both falling, only range falling
 
 - **Classic:** one Battery health card, which replaces Pack health. It has now
   vs first week, a chart of capacity and implied range (1M / 6M / 1Y / All)
-  with the temperature-adjusted capacity over it, then the verdict, a short
-  explanation, raw and adjusted trends, and the export. All of it uses the same
-  daily figures and the same baseline, the first seven days with data. Yearly rates stay hidden until there is enough
-  data: a few weeks scaled to a year gives alarming, meaningless numbers.
-  The current software version is shown, and updates are ticks on the chart.
+  with the temperature-adjusted capacity over it, the software version and
+  earlier updates, then the verdict, a short explanation, adjusted and raw
+  trends, temperature coverage, and the exports. All of it uses the same daily
+  figures and the same baseline, the first seven days with data. Yearly rates
+  stay hidden until there is enough data: a few weeks scaled to a year gives
+  alarming, meaningless numbers. Updates are dashed lines on the chart. The raw
+  trend is the smaller figure, with a hint when cold and updates make its range
+  very wide.
 - **Studio:** the verdict, software version and any software shift in the
   Energy panel, linking to Classic.
 - **Command line:** `python battery_health.py` prints the report.

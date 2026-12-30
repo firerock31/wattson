@@ -53,6 +53,8 @@ FULL_YEAR_DAYS = 365
 MAX_TIME_TEMP_CORR = 0.8    # above this, cold and age cannot be told apart
 MATERIAL_PCT = 1.0          # a change smaller than this is not worth a verdict
 STABLE_CI_PCT = 3.0         # an interval inside +/- this is tight enough
+WIDE_CI_PCT = 5.0           # a yearly interval this wide needs a word of context
+MAX_UPDATES = 8             # earlier software updates listed on the dashboards
 PATTERN_PCT = 1.5           # capacity and range differ when this far apart
 MIN_ODO_SPAN_MI = 1000.0
 LAG_WEEKS = 5               # window for a pack that follows the season slowly
@@ -745,6 +747,157 @@ def explain(r: dict) -> list[str]:
     if r["span_days"] < FULL_YEAR_DAYS:
         out.append("Check again next spring: a cold-weather dip may reverse as it warms up.")
     return out
+
+
+def _change(value: float | None) -> str | None:
+    return None if value is None else f"{signed(value)}% vs first week"
+
+
+def _raw_hint(r: dict) -> str | None:
+    """Why the raw trend is so vague, when the adjusted one is much clearer."""
+    if not r["raw"] or not r["adjusted"]:
+        return None
+    raw, adjusted = (t["pct"][2] - t["pct"][1] for t in (r["raw"], r["adjusted"]))
+    if raw < WIDE_CI_PCT or raw < 2 * adjusted:
+        return None
+    return ("Wide because cold "
+            + ("and software updates are" if r["shifts"] else "is")
+            + " mixed in \u2014 see adjusted trend.")
+
+
+def _earlier_updates(r: dict) -> str | None:
+    """The updates before the one software_note() names, newest first."""
+    earlier = r["software_changes"][-2::-1]
+    if not earlier:
+        return None
+    shown = [f"{version} ({day:%b} {day.day}"
+             + (f", {day.year})" if day.year != r["last_day"].year else ")")
+             for day, version in earlier[:MAX_UPDATES]]
+    more = len(earlier) - len(shown)
+    return ("Earlier updates: " + ", ".join(shown)
+            + (f", and {more} more" if more else "") + ".")
+
+
+def chart_views(r: dict) -> list[dict]:
+    """Capacity, implied range and adjusted capacity over 1M / 6M / 1Y / All.
+
+    Every line uses the same FIXED baseline (first week of data = 100), so the
+    chart, the figures above it and the verdict below it cannot disagree. The
+    range only changes the window, never the meaning. Longer ranges average
+    by week or month because capacity moves slowly; finer grain would only add
+    noise.
+
+    Each view has points of (label, capacity, range, adjusted), None where
+    unknown; marks of (position between points, software version, date); and
+    the axis from low to high. The axis is anchored at 100 on top and extends
+    only downward (to 90, or lower if the data dips lower): headroom above 100
+    would waste space and exaggerate noise. It extends up only if a reading
+    lands above 100.
+    """
+    adjusted = {week: value for week, _, value in adjusted_series(r)}
+    base_c, base_r = r["baseline_kwh"], r["baseline_range_mi"]
+    points = [(d["day"], 100 * d["capacity"] / base_c,
+               100 * d["range"] / base_r if d["range"] is not None and base_r else None,
+               # Adjusted figures are weekly.
+               adjusted.get(d["day"] - timedelta(days=d["day"].weekday())))
+              for d in r["days"]]
+
+    def downsample(pts, freq):
+        """Average daily points per day ("D"), week ("W") or month ("M"), as
+        (first day, last day, capacity, range, adjusted)."""
+        buckets = {}
+        for p in pts:
+            key = (p[0] if freq == "D" else p[0].isocalendar()[:2]
+                   if freq == "W" else (p[0].year, p[0].month))
+            buckets.setdefault(key, []).append(p)
+        out = []
+        for rows in buckets.values():
+            known = [[row[i] for row in rows if row[i] is not None] for i in (1, 2, 3)]
+            out.append((rows[0][0], rows[-1][0],
+                        *(round(mean(v), 2) if v else None for v in known)))
+        return out
+
+    span_days = (points[-1][0] - points[0][0]).days
+    all_freq = "D" if span_days < 62 else "W" if span_days < 730 else "M"
+    views = []
+    for key, trailing, freq in (("1M", 30, "D"), ("6M", 182, "W"),
+                                ("1Y", 365, "W"), ("All", None, all_freq)):
+        window = points[-trailing:] if trailing else points
+        shown = downsample(window, freq)
+        if len(shown) < 2:
+            # Too little data to average; stay daily.
+            freq, shown = "D", downsample(window, "D")
+        if len(shown) < (2 if key == "All" else 7):
+            continue
+        # Between the last point on the old version and the first on the new.
+        marks = []
+        for day, version in r["software_changes"]:
+            i = sum(last < day for _, last, *_ in shown)
+            if 0 < i < len(shown):
+                marks.append((i - 0.5, version, f"{day:%b} {day.day}, {day.year}"))
+        values = [v for p in shown for v in p[2:] if v is not None]
+        views.append({
+            "key": key,
+            "points": [(first.strftime("%b '%y" if freq == "M" else "%b %d"), *lines)
+                       for first, _, *lines in shown],
+            "marks": marks,
+            "low": min(90, math.floor(min(values) - 1)),
+            "high": 100 if max(values) <= 100 else math.ceil(max(values) + 0.5),
+        })
+    return views
+
+
+def summary(r: dict | None) -> dict | None:
+    """Everything the dashboards show, already worded and formatted.
+
+    Classic and Studio only lay this out, so they cannot differ.
+    """
+    if r is None:
+        return None
+    too_short = f"needs {MIN_SPAN_DAYS} days and {MIN_WEEKS} weeks with readings"
+    ready = show_rates(r)
+
+    def trend(rate, missing):
+        if not ready or not rate:
+            return {"value": None, "note": missing}
+        value, low, high = rate["pct"]
+        return {"value": signed(value),
+                "note": f"{signed(low)} to {signed(high)}% likely range",
+                "kwh": f"{signed(rate['kwh'][0])} kWh / year"}
+
+    n0 = min(r["n_days"], BASELINE_DAYS)
+    has_range = r["range_change_pct"] is not None
+    changes = r["software_changes"]
+    adjusted = bool(r["temp_effect"])
+    return {
+        "verdict": headline(r),
+        "confidence": r["confidence"],
+        "note": explain(r)[0],
+        "shifts": shift_notes(r),
+        "details": explain(r)[1 + len(r["shifts"]):],
+        "capacity": {"value": f"{r['now_kwh']:.1f}",
+                     "change": _change(r["change_pct"]),
+                     "baseline": f"{r['baseline_kwh']:.1f}"},
+        "range": {"value": f"{r['now_range_mi']:.0f}",
+                  "change": _change(r["range_change_pct"]),
+                  "baseline": f"{r['baseline_range_mi']:.0f}"} if has_range else None,
+        "no_range": f"no reading above {MIN_RANGE_SOC:.0f}% battery",
+        "baseline": f"100 = {r['baseline_kwh']:.1f} kWh, first "
+                    + ("week" if n0 == BASELINE_DAYS else f"{n0} days"),
+        "adjusted_name": (None if not adjusted else
+                          "Capacity, adjusted for temperature and software shifts"
+                          if r["shifts"] else "Capacity, adjusted for temperature"),
+        "raw": trend(r["raw"], too_short) | {"hint": _raw_hint(r) if ready else None},
+        "adjusted": trend(r["adjusted"], "cannot be separated yet" if ready else too_short),
+        "per_10k_mi": fmt_rate(r["per_10k_mi"]) if r["per_10k_mi"] else None,
+        "coverage": f"Temperature known for {r['temp_weeks']} of {r['n_weeks']} weeks.",
+        "software": software_note(r),
+        "software_version": r["software"],
+        "software_since": (f"since {changes[-1][0]:%b} {changes[-1][0].day},"
+                           f" {changes[-1][0].year}" if changes else None),
+        "earlier_updates": _earlier_updates(r),
+        "views": chart_views(r),
+    }
 
 
 def text_report(r: dict | None) -> str:

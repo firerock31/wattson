@@ -680,10 +680,8 @@ class DashboardTests(DatabaseCase):
         with db.connect() as con:
             con.execute("UPDATE snapshots SET capacity_kwh = capacity_kwh - 4"
                         " WHERE sw_version = '2.0'")
-        with mock.patch.object(report, "_pack_svg", wraps=report._pack_svg) as chart:
-            card = self.card()
-        self.assertIn("adjusted for temperature and software shifts", card)
-        points, *_ = chart.call_args.args  # "All" is drawn last
+            points = bh.chart_views(bh.analyze_db(con))[-1]["points"]
+        self.assertIn("adjusted for temperature and software shifts", self.card())
         self.assertLess(points[-1][1], 96)
         self.assertGreater(min(p[3] for p in points), 97)
 
@@ -691,12 +689,12 @@ class DashboardTests(DatabaseCase):
         days = pack_days(30)
         for d in days[10:15]:
             d["range"] = None
-        chart = report._pack_chart(bh.analyze_days(days))
-        self.assertEqual(chart.split('id="packAll"')[1].count("<polyline"),
+        view = bh.chart_views(bh.analyze_days(days))[-1]
+        self.assertEqual(report._pack_svg(view, None).count("<polyline"),
                          3)  # capacity, and range in two pieces
         for d in days:
             d["range"] = None
-        self.assertIn("<polyline", report._pack_chart(bh.analyze_days(days)))
+        self.assertIn("<polyline", report._battery_health_html(bh.analyze_days(days)))
 
     def test_card_marks_software_changes_on_the_chart(self):
         self.seed(300, cold_kwh=0.06)
@@ -708,16 +706,57 @@ class DashboardTests(DatabaseCase):
             self.install(version, day)
         card = self.card()
         self.assertIn("Software 2027.03.0, first seen Apr 27, 2027.", card)
+        self.assertIn("Earlier updates: 2026.47.9 (Jan 25), 2026.47.0 (Jan 17).", card)
         card = card[card.index('<div id="packAll"'):]
+        card = card[:card.index("</svg>")]
         self.assertEqual(card.count('class="mark"'), 3)
         self.assertIn('class="axis">2026.47.0<', card)
         # Too close to the one before for its own label, so only a tooltip.
         self.assertNotIn('class="axis">2026.47.9<', card)
-        self.assertIn("<title>Software 2026.47.9</title>", card)
+        self.assertIn("<title>Software 2026.47.9, Jan 25, 2027</title>", card)
         state = json.loads((self.page.parent / "telemetry.json").read_text())
         self.assertEqual(state["battery_health"]["software"],
                          "Software 2027.03.0, first seen Apr 27, 2027.")
         self.assertEqual(state["battery_health"]["shifts"], [])
+
+    def test_chart_labels_stay_inside_and_apart_at_both_sizes(self):
+        days = pack_days(400)
+        for i, d in enumerate(days):
+            d["sw"] = f"2026.{i // 40:02}.10"
+        for view in bh.chart_views(bh.analyze_days(days)):
+            for narrow in (False, True):
+                svg = report._pack_svg(view, None, narrow)
+                width = int(re.search(r'viewBox="0 0 (\d+)', svg)[1])
+                rows = {}
+                for x, y, text in re.findall(
+                        r'<text x="([\d.]+)" y="([\d.]+)" text-anchor="middle"'
+                        r' class="axis">([^<]+)<', svg):
+                    # 6.4 is about as wide as the font draws one character.
+                    half = 3.2 * len(text)
+                    rows.setdefault(y, []).append((float(x) - half, float(x) + half))
+                self.assertIn(f'class="axis">{view["points"][-1][0]}</text>', svg)
+                for spans in rows.values():
+                    spans.sort()
+                    self.assertGreaterEqual(spans[0][0], 0)
+                    self.assertLessEqual(spans[-1][1], width)
+                    for (_, end), (start, _) in zip(spans, spans[1:]):
+                        self.assertLess(end, start)
+
+    def test_a_vague_raw_trend_points_to_the_clearer_adjusted_one(self):
+        health = bh.analyze_days(pack_days(400, cold_kwh=0.06))
+        health["raw"] = {"pct": (-2.4, -18.3, 13.5), "kwh": (-2.2, -17, 12)}
+        health["adjusted"] = {"pct": (0, -0.3, 0.2), "kwh": (0, -0.3, 0.2)}
+        hint = "Wide because cold is mixed in \u2014 see adjusted trend."
+        self.assertEqual(bh.summary(health)["raw"]["hint"], hint)
+        self.assertIn(hint, report._battery_health_html(health))
+        health["shifts"] = [{"version": "2", "changed": health["last_day"],
+                             "day": health["last_day"], "kwh": -2.0}]
+        self.assertIn("cold and software updates are", bh.summary(health)["raw"]["hint"])
+        health["raw"] = {"pct": (-0.4, -1.1, 0.3), "kwh": (-0.4, -1, 0.3)}
+        self.assertIsNone(bh.summary(health)["raw"]["hint"])
+        health["raw"] = {"pct": (-2.4, -18.3, 13.5), "kwh": (-2.2, -17, 12)}
+        health["adjusted"] = None  # nothing clearer to point to
+        self.assertIsNone(bh.summary(health)["raw"]["hint"])
 
     def test_short_history_shows_no_yearly_rate_or_adjusted_line(self):
         self.seed(30, loss_pct=20)
