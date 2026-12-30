@@ -624,6 +624,7 @@ def _battery_health_html(health: dict | None) -> str:
     """The Battery health card: what battery_health.py concluded."""
     if health is None:
         return ""
+    signed = battery_health.signed
     # The static demo has no API to serve the file.
     export = ("" if os.environ.get("WATTSON_DEMO") else
               '<a href="/api/battery-health.csv" class="dim14">'
@@ -637,9 +638,9 @@ def _battery_health_html(health: dict | None) -> str:
             value, sub = "-", missing
         else:
             pct, low, high = rate["pct"]
-            value = f"{pct:+.1f}<small>% / year</small>"
-            sub = (f"{low:+.1f} to {high:+.1f}% likely range"
-                   f"<br>{rate['kwh'][0]:+.1f} kWh / year")
+            value = f"{signed(pct)}<small>% / year</small>"
+            sub = (f"{signed(low)} to {signed(high)}% likely range"
+                   f"<br>{signed(rate['kwh'][0])} kWh / year")
         return (f'<div class="stat"><div class="k">{label}</div>'
                 f'<div class="v">{value}</div><div class="s">{sub}</div></div>')
 
@@ -671,11 +672,11 @@ def _battery_health_html(health: dict | None) -> str:
         '<div class="grid2">'
         '<div class="stat"><div class="k">Estimated capacity, last 7 days with data</div>'
         f'<div class="v">{health["now_kwh"]:.1f}<small> kWh</small></div>'
-        f'<div class="s">{health["change_pct"]:+.1f}% vs first week'
+        f'<div class="s">{signed(health["change_pct"])}% vs first week'
         f' ({health["baseline_kwh"]:.1f})</div></div>'
         '<div class="stat"><div class="k">Implied range, last 7 days with data</div>'
         + (f'<div class="v">{health["now_range_mi"]:.0f}<small> mi</small></div>'
-           f'<div class="s">{rng:+.1f}% vs first week'
+           f'<div class="s">{signed(rng)}% vs first week'
            f' ({health["baseline_range_mi"]:.0f})</div></div>'
            if rng is not None else
            '<div class="v">-</div><div class="s">no reading above'

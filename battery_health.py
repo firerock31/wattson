@@ -644,12 +644,18 @@ def show_rates(r: dict) -> bool:
     return r["span_days"] >= MIN_SPAN_DAYS and r["n_weeks"] >= MIN_WEEKS
 
 
+def signed(value: float, digits: int = 1) -> str:
+    """"+1.2" or "-1.2", but "0.0" for anything that rounds to zero."""
+    text = f"{value:+.{digits}f}"
+    return text if float(text) else text[1:]
+
+
 def fmt_rate(rate: dict | None) -> str:
     """"-1.2% (-2.0 to -0.4)", or "-" when there is no rate."""
     if not rate:
         return "-"
     value, low, high = rate["pct"]
-    return f"{value:+.1f}% ({low:+.1f} to {high:+.1f})"
+    return f"{signed(value)}% ({signed(low)} to {signed(high)})"
 
 
 def software_note(r: dict) -> str | None:
@@ -666,7 +672,7 @@ def shift_notes(r: dict) -> list[str]:
     """One sentence for each jump that came with a software update."""
     return [f"Software changed to {s['version']} around {s['changed']:%b}"
             f" {s['changed'].day}, {s['changed'].year}; capacity estimate shifted by"
-            f" {s['kwh']:+.1f} kWh \u2014 may be a BMS recalibration, not "
+            f" {signed(s['kwh'])} kWh \u2014 may be a BMS recalibration, not "
             + ("wear." if s["kwh"] < 0 else "a real gain.") for s in r["shifts"]]
 
 
@@ -748,10 +754,10 @@ def text_report(r: dict | None) -> str:
              f"with readings, temperature for {r['temp_weeks']} of "
              f"{r['n_weeks']} weeks",
              f"Estimated capacity: {r['now_kwh']:.1f} kWh over the last seven days with readings, "
-             f"{r['change_pct']:+.1f}% vs {r['baseline_kwh']:.1f} at the start"]
+             f"{signed(r['change_pct'])}% vs {r['baseline_kwh']:.1f} at the start"]
     if r["range_change_pct"] is not None:
         lines.append(f"Implied full range: {r['now_range_mi']:.0f} mi, "
-                     f"{r['range_change_pct']:+.1f}% vs "
+                     f"{signed(r['range_change_pct'])}% vs "
                      f"{r['baseline_range_mi']:.0f} at the start")
     if show_rates(r):
         for label, rate in (("Raw trend", r["raw"]),
@@ -759,7 +765,7 @@ def text_report(r: dict | None) -> str:
             if rate:
                 value, low, high = rate["kwh"]
                 lines.append(f"{label}: {fmt_rate(rate)} a year; "
-                             f"{value:+.2f} kWh ({low:+.2f} to {high:+.2f})")
+                             f"{signed(value, 2)} kWh ({signed(low, 2)} to {signed(high, 2)})")
         if r["per_10k_mi"]:
             lines.append(f"Per 10,000 miles: {fmt_rate(r['per_10k_mi'])}")
     software = software_note(r)

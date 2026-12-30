@@ -663,6 +663,17 @@ class DashboardTests(DatabaseCase):
         self.assertNotIn("% / year", card)
         self.assertNotIn("<svg", card)
 
+    def test_a_change_that_rounds_to_zero_has_no_sign(self):
+        self.assertEqual([bh.signed(v) for v in (-0.04, 0.04, 0, -0.06, 0.06)],
+                         ["0.0", "0.0", "0.0", "-0.1", "+0.1"])
+        self.assertEqual(bh.signed(-0.004, 2), "0.00")
+        health = bh.analyze_days(pack_days(400))
+        health["raw"] = health["adjusted"] = health["per_10k_mi"] = {
+            "pct": (-0.01, -0.3, 0.02), "kwh": (-0.01, -0.3, 0.02)}
+        health["change_pct"] = health["range_change_pct"] = -0.01
+        for text in (report._battery_health_html(health), bh.text_report(health)):
+            self.assertNotRegex(text, r"[-+]0\.0+(?!\d)")
+
     def test_no_capacity_readings_means_no_card(self):
         self.assertEqual(self.card(), "")
 
