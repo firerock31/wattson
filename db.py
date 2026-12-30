@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS snapshots(
     odometer REAL,
     cloud_online INTEGER,
     cloud_sync_ts INTEGER,
-    drive_mode TEXT
+    drive_mode TEXT,
+    sw_version TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_snap_ts ON snapshots(ts);
 
@@ -187,7 +188,7 @@ def init():
         if "speed" not in snap_cols:
             con.execute("ALTER TABLE snapshots ADD COLUMN speed REAL")
         for col in ("cloud_online INTEGER", "cloud_sync_ts INTEGER",
-                    "drive_mode TEXT"):
+                    "drive_mode TEXT", "sw_version TEXT"):
             name = col.split()[0]
             if name not in snap_cols:
                 con.execute(f"ALTER TABLE snapshots ADD COLUMN {col}")
@@ -225,6 +226,20 @@ def init():
             con.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES"
                 " ('charge_prices_backfill', '1')")
+
+
+def get_meta(key: str) -> str | None:
+    if not DB_PATH.exists():
+        return None  # connecting would create an empty database
+    with connect() as con:
+        row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+
+def set_meta(key: str, value: str) -> None:
+    with connect() as con:
+        con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)",
+                    (key, value))
 
 
 def save_vehicle_model(model) -> bool:
@@ -368,14 +383,14 @@ def insert_snapshot(s: dict) -> None:
             """INSERT INTO snapshots
                (ts, soc, capacity_kwh, range_mi, charger_state, charge_port,
                 power_kw, power_state, gear, lat, lon, speed, geo_label, odometer,
-                cloud_online, cloud_sync_ts, drive_mode)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                cloud_online, cloud_sync_ts, drive_mode, sw_version)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (s["ts"], s.get("soc"), s.get("capacity_kwh"), s.get("range_mi"),
              s.get("charger_state"), s.get("charge_port"), s.get("power_kw"),
              s.get("power_state"), s.get("gear"),
              s.get("lat"), s.get("lon"), s.get("speed"), s.get("geo_label"),
              s.get("odometer"), s.get("cloud_online"), s.get("cloud_sync_ts"),
-             s.get("drive_mode")),
+             s.get("drive_mode"), s.get("sw_version")),
         )
 
 

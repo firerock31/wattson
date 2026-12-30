@@ -152,6 +152,12 @@ PROPS = (
     "cabinPreconditioningStatus",
     "driveMode",
 )
+# Properties worth having but not worth losing a poll over: Rivian fails the
+# whole request when it rejects one field, so riv.py asks again without these
+# and leaves them out for a while. otaCurrentVersion is the installed
+# software version; its year, week and number come separately too, but only
+# repeat what the version string says.
+OPTIONAL_PROPS = ("otaCurrentVersion",)
 
 # Adaptive polling tiers (seconds). Reads hit Rivian's cloud cache, not the
 # car, so fast polling while driving costs no extra battery: the car is
