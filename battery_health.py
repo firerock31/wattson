@@ -822,7 +822,8 @@ def chart_views(r: dict) -> list[dict]:
     views = []
     for key, trailing, freq in (("1M", 30, "D"), ("6M", 182, "W"),
                                 ("1Y", 365, "W"), ("All", None, all_freq)):
-        window = points[-trailing:] if trailing else points
+        window = ([p for p in points if (points[-1][0] - p[0]).days < trailing]
+                  if trailing else points)
         shown = downsample(window, freq)
         if len(shown) < 2:
             # Too little data to average; stay daily.

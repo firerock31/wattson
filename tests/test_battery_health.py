@@ -685,6 +685,13 @@ class DashboardTests(DatabaseCase):
         self.assertLess(points[-1][1], 96)
         self.assertGreater(min(p[3] for p in points), 97)
 
+    def test_chart_periods_count_elapsed_days_not_readings(self):
+        days = pack_days(400)[::2]
+        views = {v["key"]: v for v in bh.chart_views(bh.analyze_days(days))}
+        self.assertEqual(len(views["1M"]["points"]), 15)
+        self.assertLessEqual(len(views["6M"]["points"]), 27)
+        self.assertLess(len(views["1Y"]["points"]), len(views["All"]["points"]))
+
     def test_chart_leaves_a_gap_where_range_is_unknown(self):
         days = pack_days(30)
         for d in days[10:15]:
