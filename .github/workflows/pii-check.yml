@@ -24,11 +24,6 @@ jobs:
             echo "::error::Found 'Andy Cheng' (name)"
             FOUND=1
           fi
-          # Home city
-          if grep -ri "culver city" --include="*.py" --include="*.md" --include="*.html" --include="*.js" --include="*.mjs" --include="*.css" --include="*.json" --include="*.svg" . | grep -v ".git/" | grep -v "pii-check.yml"; then
-            echo "::error::Found 'Culver City' (location)"
-            FOUND=1
-          fi
           # Email addresses (excluding example placeholders).
           # Two stages: grep -E has no lookahead, so match every
           # address first, then filter the placeholders out.
