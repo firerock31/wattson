@@ -57,6 +57,7 @@ MIN_ODO_SPAN_MI = 1000.0
 LAG_WEEKS = 5               # window for a pack that follows the season slowly
 WARM_AGAIN_F = 5.0          # how close to the first weeks counts as warm again
 COLD_BELOW_F = 55.0         # threshold for a pack that only minds real cold
+MISFIT = 2.0                # times the best form's squared error: clearly worse
 
 # When a jump in the estimate is put down to a software update
 SHIFT_REACH_DAYS = 7        # a jump this close to the update counts as its doing
@@ -355,7 +356,8 @@ def temp_forms(weeks: list[dict]) -> dict[str, list[float]]:
     "same_week" is the plain temperature. "lagged" averages the last few
     weeks, for an estimate that trails the season. "threshold" only counts
     degrees below COLD_BELOW_F. Assuming the wrong one leaves a leftover
-    slope that looks just like wear, so a loss has to survive all of them.
+    slope that looks just like wear, so a loss has to survive all of them
+    (see _forms_agree()).
     """
     temps = [w["temp_f"] for w in weeks]
     window = timedelta(weeks=LAG_WEEKS)
@@ -384,6 +386,21 @@ def fit_forms(xs, ys, forms) -> tuple[str | None, dict[str, dict]]:
             fits[name] = model
     best = min(fits, key=lambda name: fits[name]["rss"]) if fits else None
     return best, fits
+
+
+def _forms_agree(fits, best, baseline, full_year) -> bool:
+    """True when every fitted form shows a loss.
+
+    Each must estimate at least MATERIAL_PCT a year, with an interval below
+    zero. The interval of a wrong form is wide because it leaves the seasons
+    in its residuals, which says nothing about the pack. So once the data
+    covers a full year, only forms that fit about as well as the best one
+    need a clear interval.
+    """
+    return all(f["slope"][0] / baseline * 100 <= -MATERIAL_PCT
+               and (f["slope"][2] < 0
+                    or full_year and f["rss"] > MISFIT * fits[best]["rss"])
+               for f in fits.values())
 
 
 def _scaled(triple, factor):
@@ -472,6 +489,8 @@ def _confidence(r: dict) -> str | None:
         level -= 1
     if r["shifts"]:
         level -= 1
+    if r["verdict"] == "loss" and not r["forms_clear"]:
+        level -= 1
     return ("low", "medium", "high")[max(0, level)]
 
 
@@ -493,7 +512,7 @@ def analyze_days(days: list[dict]) -> dict:
                       "confidence": None}
         r |= {key: level[key] for key in (
             "verdict", "reason", "confidence", "adjusted", "trend",
-            "temp_effect", "temp_form", "per_10k_mi")}
+            "temp_effect", "temp_form", "forms_clear", "per_10k_mi")}
         r["level_weeks"] = level["weeks"]
     return r
 
@@ -535,7 +554,8 @@ def _analyze_days(days: list[dict], shifts: list[dict]) -> dict:
         "raw": _rate(fit([years(w) for w in weeks],
                          [w["capacity"] for w in weeks]), base),
         "adjusted": None, "temp_effect": None, "temp_form": None,
-        "temp_swing_pct": 0.0, "forms_agree": False, "per_10k_mi": None,
+        "temp_swing_pct": 0.0, "forms_agree": False, "forms_clear": False,
+        "per_10k_mi": None,
         # A loss only counts once it has been as warm as when tracking began:
         # capacity that is down in the cold may simply come back.
         "warm_again": (mean(recent) >= mean(early) - WARM_AGAIN_F
@@ -561,9 +581,9 @@ def _analyze_days(days: list[dict], shifts: list[dict]) -> dict:
             r["temp_swing_pct"] = (fits[best]["temp"][0] * 100 / base
                                    * (max(values) - min(values)))
             # Every form must be testable and still show the loss.
-            r["forms_agree"] = (len(fits) == len(forms) and all(
-                f["slope"][2] < 0 and f["slope"][0] / base * 100 <= -MATERIAL_PCT
-                for f in fits.values()))
+            r["forms_agree"] = (len(fits) == len(forms) and _forms_agree(
+                fits, best, base, temp_span >= FULL_YEAR_DAYS))
+            r["forms_clear"] = all(f["slope"][2] < 0 for f in fits.values())
     r["trend"] = r["adjusted"] or r["raw"]
     r["verdict"], r["reason"] = _judge(r)
     r["confidence"] = _confidence(r)
@@ -614,7 +634,7 @@ def headline(r: dict) -> str:
                          if r["reason"] == "software" else
                          "Too early to separate cold from wear"),
         "seasonal": "Consistent with cold weather",
-        "loss": "Capacity estimate is falling",
+        "loss": "Estimate trending down",
         "stable": "Capacity estimate is stable",
     }[r["verdict"]]
 
@@ -692,6 +712,9 @@ def explain(r: dict) -> list[str]:
     if r["shifts"] and r["verdict"] != "insufficient":
         out.append("The adjusted trend leaves software shifts out, and "
                    "confidence is lower because their size is an estimate.")
+    if r["verdict"] == "loss" and not r["forms_clear"]:
+        out.append("Confidence is lower because the decline is only clear with "
+                   "the best-fitting way of allowing for cold.")
     if r["verdict"] in ("seasonal", "stable"):
         low = r["trend"]["pct"][1]
         if low <= -MATERIAL_PCT:

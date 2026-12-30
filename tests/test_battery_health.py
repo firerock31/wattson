@@ -125,7 +125,7 @@ class VerdictTests(unittest.TestCase):
     def test_steady_decline_across_temperatures_is_a_loss(self):
         r = bh.analyze_days(pack_days(400, loss_pct=4, cold_kwh=0.03))
         self.assertEqual(r["verdict"], "loss")
-        self.assertIn("estimate", bh.headline(r))
+        self.assertEqual(bh.headline(r), "Estimate trending down")
         self.assertIn("could reflect wear", bh.explain(r)[0])
         value, low, high = r["adjusted"]["pct"]
         self.assertTrue(low < -4 < high, (low, high))
@@ -133,6 +133,24 @@ class VerdictTests(unittest.TestCase):
                                value * r["baseline_kwh"] / 100)
         self.assertLess(r["per_10k_mi"]["pct"][2], 0)
         self.assertNotIn("spring", " ".join(bh.explain(r)))
+
+    def test_quiet_loss_is_not_vetoed_by_a_model_that_fits_badly(self):
+        # With little noise, the seasons that a wrong model of cold leaves
+        # over stand out, and widen its interval across zero.
+        def reports(days=400, **pack):
+            return [bh.analyze_days(sim.pack(seed, days, **sim.QUIET | pack))
+                    for seed in range(20)]
+        losing = reports(loss=3)
+        self.assertEqual({r["verdict"] for r in losing}, {"loss"})
+        self.assertIn(False, {r["forms_clear"] for r in losing})
+        for r in losing:
+            level = "high" if r["forms_clear"] else "medium"
+            self.assertIn(f"Estimate trending down ({level} confidence)",
+                          bh.text_report(r))
+        self.assertNotIn("loss", {r["verdict"] for r in reports()})
+        # Before a full year, a model that fits badly still counts.
+        self.assertTrue(all(r["forms_clear"] for r in reports(300, loss=3)
+                            if r["verdict"] == "loss"))
 
     def test_steady_pack_is_stable(self):
         self.assertEqual(bh.analyze_days(pack_days(400))["verdict"], "stable")
@@ -255,7 +273,7 @@ class SimulationTests(unittest.TestCase):
             self.assertEqual(list(sim.verdict_table(2)), tables[0])
         losing = next(row for row in tables[0] if "Losing" in row and "| 400 |" in row)
         self.assertIn("| 100% |", losing)
-        self.assertEqual([len(t) for t in tables], [2 + 5 * 2, 2 + 5])
+        self.assertEqual([len(t) for t in tables], [2 + 7 * 2, 2 + 5])
 
 
 class AggregationTests(unittest.TestCase):

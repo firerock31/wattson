@@ -63,7 +63,8 @@ and saves.
    the wrong reaction leaves a leftover slope that looks just like wear. So
    the fit runs three times: with the same week's temperature, with the mean
    of the last five weeks (a pack that trails the season), and counting only
-   degrees below 55°F. The best fit is shown; a loss must appear in all three.
+   degrees below 55°F. The best fit is shown; a loss must appear in all three
+   (see "Verdicts").
    Rates are given in kWh and as a percentage of the first-week baseline.
 6. **Mileage.** The same fit against odometer per 10,000 miles, once 1,000
    miles are covered. Time and miles rise together, so this is another view of
@@ -112,7 +113,7 @@ the poll is repeated once without it and the field is left out for 7 days
 | Too early to separate cold from wear | Time and temperature moved together (correlation above 0.8); or the interval is too wide; or there is a loss but the three fits disagree, or there is under a year of data and the last five weeks are more than 5°F colder than the first five |
 | Too early to separate software from wear | A loss shows only after taking out a shift that came with an update |
 | Consistent with cold weather | Capacity clearly follows temperature and no clear loss is left after adjusting |
-| Capacity estimate is falling | In all three fits the interval is entirely below zero and the estimated decline is at least 1% a year. This does not prove wear |
+| Estimate trending down | In all three fits the estimated decline is at least 1% a year and the interval is entirely below zero. After a full year, a fit with over twice the squared error of the best one may have a wider interval. This does not prove wear |
 | Capacity estimate is stable | The adjusted trend is above -1% a year, with an interval within 3% either way |
 
 Temperature readings must span at least 90 calendar days. If they span less
@@ -122,11 +123,18 @@ Missing weeks do not extend the five-week lag window. After a year with
 under 15°F of variation the raw trend can support a stable verdict, but a
 decline is inconclusive without all three fits.
 
+The allowance after a full year exists because a wrong model of cold leaves
+the seasons in its residuals. They look like strong autocorrelation, so its
+interval becomes very wide, and most of all on a quiet pack where nothing hides
+them. That is a flaw of the model, not doubt about the pack. Before a full year
+the same allowance caused more false losses, so there it does not apply.
+
 Confidence is a rule of thumb about the trend, not a probability of wear.
 It follows the fitted span: low under 180 days, medium under a year, high
 after that, and one step lower when the interval is wide or temperatures are
-patchy, and another step lower when a software shift was taken out. With less than a year, every verdict says to check again next spring:
-seasonal loss comes back, wear does not.
+patchy, another when a software shift was taken out, and another when a loss
+is not clear in all three fits. With less than a year, every verdict says to
+check again next spring: seasonal loss comes back, wear does not.
 
 ### How often it is wrong
 
@@ -134,7 +142,8 @@ seasonal loss comes back, wear does not.
 fixed seeds and prints these tables. Each case is 300 packs that start tracking
 in October and 300 that start in April; a range covers the two. Weather swings
 20°F either way. A steady estimate scatters by 0.3 kWh a day; a wandering one
-also drifts by 0.6 kWh for about three weeks at a time.
+also drifts by 0.6 kWh for about three weeks at a time. Quiet packs scatter by
+half as much, in calmer weather, and react more strongly to cold.
 
 | Simulated pack | Days | Called a loss: steady estimate | wandering estimate |
 | --- | ---: | ---: | ---: |
@@ -154,13 +163,24 @@ also drifts by 0.6 kWh for about three weeks at a time.
 | Healthy, trails the weather by two weeks | 210 | 0% | 0-3% |
 | Healthy, trails the weather by two weeks | 300 | 0% | 0% |
 | Healthy, trails the weather by two weeks | 400 | 0% | 0-3% |
+| Healthy and quiet, reacts only below 55°F | 120 | 0% | 0% |
+| Healthy and quiet, reacts only below 55°F | 210 | 0% | 0-1% |
+| Healthy and quiet, reacts only below 55°F | 300 | 0% | 0-1% |
+| Healthy and quiet, reacts only below 55°F | 400 | 0% | 1% |
 | Losing 3% a year, reacts to cold at once | 120 | 0% | 0% |
 | Losing 3% a year, reacts to cold at once | 210 | 2-90% | 1-25% |
 | Losing 3% a year, reacts to cold at once | 300 | 0-98% | 0-24% |
-| Losing 3% a year, reacts to cold at once | 400 | 100% | 60-74% |
+| Losing 3% a year, reacts to cold at once | 400 | 100% | 63-76% |
+| Losing 3% a year, quiet, reacts only below 55°F | 120 | 0% | 0% |
+| Losing 3% a year, quiet, reacts only below 55°F | 210 | 0-62% | 0-25% |
+| Losing 3% a year, quiet, reacts only below 55°F | 300 | 0% | 0-30% |
+| Losing 3% a year, quiet, reacts only below 55°F | 400 | 100% | 46-55% |
 
 The low ends at 210 and 300 days are packs tracked from April: their loss and
 the cooling season run together, so they get "too early" until the next spring.
+Requiring a clear interval from every fit even after a year, as an earlier
+version did, finds 0% of the quiet losing packs at 400 days with a steady
+estimate and 43-46% with a wandering one.
 
 Healthy packs with software updates:
 
