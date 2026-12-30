@@ -22,6 +22,7 @@ import csv
 import io
 import json
 import math
+import re
 import sqlite3
 import sys
 from bisect import bisect_left
@@ -60,7 +61,7 @@ COLD_BELOW_F = 55.0         # threshold for a pack that only minds real cold
 EXPORT_SCHEMA = 1
 EXPORT_FIELDS = ("week_start", "odometer_bucket_mi", "capacity_kwh_median",
                  "implied_range_mi_median", "ambient_temp_f_median",
-                 "n_samples")
+                 "n_samples", "sw_version", "sw_changed")
 MODELS = ("R1S", "R1T", "R2")
 
 # Two-sided 95% Student t by degrees of freedom.
@@ -83,7 +84,7 @@ def usable_samples(snaps: list[dict], temp_at=None) -> list[dict]:
     temp_at(snap) supplies the outside temperature of the ones that do.
     """
     out = []
-    last_key = online_before = woke = None
+    last_key = last_sw = online_before = woke = None
     for s in snaps:
         online = s.get("cloud_online")
         if online == 1 and online_before == 0:
@@ -96,7 +97,10 @@ def usable_samples(snaps: list[dict], temp_at=None) -> list[dict]:
             continue
         sync = s.get("cloud_sync_ts")
         key = (sync, s.get("soc"), s["capacity_kwh"], s.get("range_mi"))
-        if sync is not None and key == last_key:
+        sw = s.get("sw_version")
+        updated = bool(sw and last_sw and sw != last_sw)
+        last_sw = sw or last_sw
+        if sync is not None and key == last_key and not updated:
             continue
         last_key = key
         soc, rng, odo = s.get("soc"), s.get("range_mi"), s.get("odometer")
@@ -112,6 +116,7 @@ def usable_samples(snaps: list[dict], temp_at=None) -> list[dict]:
                         and (woke is None or s["ts"] - woke >= WAKE_SETTLE_S)),
             "temp_f": (temp if isinstance(temp, (int, float)) and math.isfinite(temp)
                        else None),
+            "sw": sw,
         })
     return out
 
@@ -145,15 +150,35 @@ def daily(samples: list[dict], tz=LOCAL_TZ) -> list[dict]:
             "temp_f": _median_of(settled or rows, "temp_f"),
             "odo_mi": _last_of(rows, "odo_mi"),
             "n": len(settled or rows),
+            "sw": _last_of(rows, "sw"),
         })
     return out
 
 
+def software_changes(days: list[dict]) -> list[tuple[date, str]]:
+    """(first day seen, version) of every update after the first known version."""
+    out, before = [], None
+    for d in days:
+        sw = d.get("sw")
+        if sw and before and sw != before:
+            out.append((d["day"], sw))
+        before = sw or before
+    return out
+
+
 def weekly(days: list[dict]) -> list[dict]:
-    """Median of the daily medians per week, keyed by its Monday."""
+    """Median of the daily medians per week, keyed by its Monday.
+
+    "sw" is the software version at the end of the week, and "sw_changed"
+    whether it was first seen that week (None while no version is known).
+    """
+    def monday(day):
+        return day - timedelta(days=day.weekday())
+
     by_week = defaultdict(list)
     for d in days:
-        by_week[d["day"] - timedelta(days=d["day"].weekday())].append(d)
+        by_week[monday(d["day"])].append(d)
+    changed = {monday(day) for day, _ in software_changes(days)}
     return [{
         "week": week,
         "capacity": _median_of(rows, "capacity"),
@@ -161,6 +186,8 @@ def weekly(days: list[dict]) -> list[dict]:
         "temp_f": _median_of(rows, "temp_f"),
         "odo_mi": _last_of(rows, "odo_mi"),
         "n": sum(r["n"] for r in rows),
+        "sw": _last_of(rows, "sw"),
+        "sw_changed": int(week in changed) if _last_of(rows, "sw") else None,
     } for week, rows in sorted(by_week.items())]
 
 
@@ -583,6 +610,9 @@ def export_data(weeks: list[dict], model: str = "") -> dict:
     def rounded(value, digits):
         return None if value is None else round(value, digits)
 
+    def version(value):
+        return value if value and re.fullmatch(r"\d+(\.\d+)+", value) else None
+
     return {
         "schema": EXPORT_SCHEMA,
         "model": model if model in MODELS else "unknown",
@@ -594,7 +624,7 @@ def export_data(weeks: list[dict], model: str = "") -> dict:
             rounded(w["capacity"], 1),
             rounded(w["range"], 0),
             None if w["temp_f"] is None else 5 * round(w["temp_f"] / 5),
-            w["n"]))) for w in weeks],
+            w["n"], version(w["sw"]), w["sw_changed"]))) for w in weeks],
     }
 
 
@@ -611,7 +641,7 @@ def export_csv(data: dict) -> str:
 # ---------------------------------------------------------------- database
 
 SNAPSHOT_COLUMNS = ("ts, soc, capacity_kwh, range_mi, charger_state, odometer,"
-                    " cloud_online, cloud_sync_ts, lat, lon")
+                    " cloud_online, cloud_sync_ts, lat, lon, sw_version")
 
 
 def load(con, snapshots: list[dict] | None = None) -> list[dict]:

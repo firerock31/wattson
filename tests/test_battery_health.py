@@ -200,6 +200,16 @@ class AggregationTests(unittest.TestCase):
         self.assertEqual([s["ts"] for s in bh.usable_samples(rows)],
                          [T0, T0 + 240])
 
+    def test_update_while_asleep_is_kept_but_a_missing_version_is_not_news(self):
+        rows = [snap(self.T0 + 60 * i, cloud_sync_ts=self.T0, sw_version=v)
+                for i, v in enumerate(("1.0", None, "1.0", "2.0", None))]
+        self.assertEqual([s["sw"] for s in bh.usable_samples(rows)], ["1.0", "2.0"])
+        days = [{"day": START + timedelta(days=7 * i), "sw": v}
+                for i, v in enumerate((None, "1.0", None, "1.0", "2.0", None, "1.0"))]
+        self.assertEqual(bh.software_changes(days),
+                         [(START + timedelta(days=28), "2.0"),
+                          (START + timedelta(days=42), "1.0")])
+
     def test_low_battery_gives_no_implied_range(self):
         low, ok = bh.usable_samples([snap(self.T0, soc=19.9),
                                      snap(self.T0 + 60, soc=20.0)])
@@ -315,7 +325,8 @@ class ExportTests(DatabaseCase):
         self.assertEqual(set(data), {"schema", "model", "pack", "trim", "weeks"})
         self.assertEqual((data["schema"], data["model"]), (1, "R2"))
         fields = ["week_start", "odometer_bucket_mi", "capacity_kwh_median",
-                  "implied_range_mi_median", "ambient_temp_f_median", "n_samples"]
+                  "implied_range_mi_median", "ambient_temp_f_median", "n_samples",
+                  "sw_version", "sw_changed"]
         for week in data["weeks"]:
             self.assertEqual(set(week), set(fields))
             self.assertEqual(date.fromisoformat(week["week_start"]).weekday(), 0)
@@ -336,8 +347,30 @@ class ExportTests(DatabaseCase):
         self.assertIn("attachment", response.headers["Content-Disposition"])
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 
-    def test_an_unexpected_model_is_not_passed_through(self):
+    def test_an_unexpected_model_or_version_is_not_passed_through(self):
         self.assertEqual(bh.export_data([], "7FCTGAAA1NN000001")["model"], "unknown")
+        weeks = bh.weekly([d | {"sw": "2026.47.0-3fa9c1d"} for d in pack_days(1)])
+        self.assertIsNone(bh.export_data(weeks)["weeks"][0]["sw_version"])
+
+    def test_software_version_and_the_week_it_changed(self):
+        self.seed(28)  # from a Friday, so the weeks have 3, 7, 7, 7 and 4 days
+        with db.connect() as con:
+            for first, version in ((3, "2026.40.1"), (12, "2026.47.0")):
+                start = datetime.combine(START + timedelta(days=first),
+                                         datetime.min.time(), LOCAL_TZ)
+                con.execute("UPDATE snapshots SET sw_version=? WHERE ts >= ?",
+                            (version, start.timestamp()))
+        expected = [(None, None), ("2026.40.1", 0), ("2026.47.0", 1),
+                    ("2026.47.0", 0), ("2026.47.0", 0)]
+        weeks = self.client.get("/api/battery-health.json").get_json()["weeks"]
+        self.assertEqual([(w["sw_version"], w["sw_changed"]) for w in weeks], expected)
+        out = self.root / "weekly.csv"
+        bh.main(["--export", "csv", "--out", str(out)])
+        text = self.client.get("/api/battery-health.csv").get_data(as_text=True)
+        self.assertEqual(out.read_bytes().decode().replace("unknown", "R2"), text)
+        self.assertEqual([(r["sw_version"], r["sw_changed"])
+                          for r in csv.DictReader(io.StringIO(text))],
+                         [(v or "", "" if c is None else str(c)) for v, c in expected])
 
     def test_configured_login_is_required(self):
         token = "synthetic-battery-token-0123456789"
