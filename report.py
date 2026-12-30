@@ -1960,14 +1960,14 @@ def generate() -> None:
         latest = latest_reading([dict(r) for r in con.execute(
             "SELECT * FROM snapshots ORDER BY ts DESC LIMIT 6")])
         snapshots = drop_glitches([dict(r) for r in con.execute(
-            "SELECT ts, soc, capacity_kwh, range_mi, cloud_online, charger_state"
-            ", cloud_sync_ts, odometer, lat, lon FROM snapshots ORDER BY ts")])
+            f"SELECT {battery_health.SNAPSHOT_COLUMNS} FROM snapshots ORDER BY ts")])
         try:
-            batteryhealth = _battery_health_html(battery_health.analyze(
-                battery_health.load(con, snapshots)))
+            health = battery_health.analyze(battery_health.load(con, snapshots))
+            batteryhealth = _battery_health_html(health)
         except Exception:
             # One card must not take the dashboard down with it.
             traceback.print_exc()
+            health = None
             batteryhealth = ""
         trips = [dict(r) for r in con.execute(
             "SELECT * FROM trips ORDER BY start_ts DESC LIMIT 60")]
@@ -2467,17 +2467,17 @@ def generate() -> None:
     os.replace(tmp, REPORT_PATH)      # visitors never see a half-written page
     print(f"report -> {REPORT_PATH}")
     if not _is_demo:
-        _publish_studio(vehicle_name, vehicle_model)
+        _publish_studio(vehicle_name, vehicle_model, health)
 
 
-def _publish_studio(vehicle_name: str, vehicle_model: str = "") -> None:
+def _publish_studio(vehicle_name: str, vehicle_model: str, health) -> None:
     """Refresh Wattson Studio beside this page. Never breaks the build:
     Classic stays available even if Studio's export fails."""
     try:
         import db
         from studio.export import publish
         publish(REPORT_PATH.parent, db.DB_PATH, vehicle_name, time.time(),
-                vehicle_model=vehicle_model)
+                vehicle_model=vehicle_model, health=health)
     except Exception as exc:
         print(f"studio export failed: {exc}")
 

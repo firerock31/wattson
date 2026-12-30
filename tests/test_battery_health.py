@@ -377,6 +377,15 @@ class DashboardTests(DatabaseCase):
         self.assertEqual(state["battery_health"]["verdict"],
                          "Consistent with cold weather")
 
+    def test_publish_reuses_classic_analysis_even_without_data(self):
+        for n in (0, 300):
+            self.seed(n, cold_kwh=0.06)
+            with mock.patch.object(bh, "load", wraps=bh.load) as load:
+                report.generate()
+                load.assert_called_once()
+            state = json.loads((self.page.parent / "telemetry.json").read_text())
+            self.assertEqual(bool(state["battery_health"]), bool(n))
+
 
 class WeatherFillTests(DatabaseCase):
     def setUp(self):

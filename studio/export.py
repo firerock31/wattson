@@ -105,20 +105,24 @@ def gas_prices(fallback):
         return lambda day: fallback
 
 
-def battery_verdict(db):
+_NOT_COMPUTED = object()
+
+
+def battery_verdict(db, result):
     """Classic's Battery health verdict, or None when it has nothing to say."""
     import battery_health
-    try:
-        result = battery_health.analyze(battery_health.load(db))
-    except sqlite3.Error:  # a database from before the columns it needs
-        return None
+    if result is _NOT_COMPUTED:
+        try:
+            result = battery_health.analyze(battery_health.load(db))
+        except sqlite3.Error:  # a database from before the columns it needs
+            return None
     return result and dict(verdict=battery_health.headline(result),
                            confidence=result["confidence"],
                            change_pct=round(result["change_pct"], 1),
                            note=battery_health.explain(result)[0])
 
 
-def read_tracker(path, now):
+def read_tracker(path, now, health=_NOT_COMPUTED):
     """Read Studio's data in one consistent, read-only transaction.
 
     Returns (state, day_paths). Optional columns read as null, so older
@@ -222,7 +226,7 @@ def read_tracker(path, now):
             state["efficiency"] = db.execute(
                 "SELECT SUM(miles) / NULLIF(SUM(kwh_used), 0) FROM trips "
                 "WHERE miles IS NOT NULL AND kwh_used > 0").fetchone()[0]
-        state["battery_health"] = battery_verdict(db)
+        state["battery_health"] = battery_verdict(db, health)
     state["timezone"] = LOCAL_TZ.key
     return state, day_paths
 
@@ -281,7 +285,8 @@ def write_maps(target, day_paths, today):
         atomic_write(image, parts[0])
 
 
-def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None):
+def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None,
+            health=_NOT_COMPUTED):
     """Write Studio into the dashboard folder `target`.
 
     vehicle_model ("R2", "R1T" or "R1S") opens Studio on the matching 3D
@@ -295,7 +300,7 @@ def publish(target, db_path, vehicle_name, now, demo=None, vehicle_model=None):
     from config import LOCAL_TZ, VEHICLE_MODEL, model_id
 
     target = Path(target)
-    state, day_paths = read_tracker(db_path, now)
+    state, day_paths = read_tracker(db_path, now, health)
     state["vehicle_name"] = vehicle_name
     model = model_id(vehicle_model) or VEHICLE_MODEL
     if model:
