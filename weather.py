@@ -130,7 +130,7 @@ def temp_for_trip(con, start_ts, lat, lon):
         (day, hour, lat_r, lon_r)).fetchone()
     if row:
         return row["temp_f"]
-    temps = _cache_day(con, day, lat_r, lon_r)
+    temps = _cache_day(con, day, lat_r, lon_r, required_hour=hour)
     return temps.get(hour) if temps else None
 
 
@@ -138,7 +138,7 @@ def _cell(day, lat_r, lon_r) -> str:
     return f"{day} {lat_r} {lon_r}"
 
 
-def _cache_day(con, day, lat_r, lon_r, parked=False):
+def _cache_day(con, day, lat_r, lon_r, parked=False, required_hour=None):
     """Fetch and cache one (day, cell). None on failure, while backing off
     or once today's requests are used up."""
     cell = _cell(day, lat_r, lon_r)
@@ -180,12 +180,17 @@ def _cache_day(con, day, lat_r, lon_r, parked=False):
         if failure is not None:
             state["failures"] += 1
             wait = max(_backoff(state["failures"]), _asked_wait(failure))
+            if _waiting(state["retry_at"]):
+                wait = max(wait, state["retry_at"] - time.time())
             state["retry_at"] = time.time() + wait
             print(f"weather: lookup failed ({type(failure).__name__}), "
                   f"next try in {wait / 3600:.0f} h", flush=True)
         else:
-            state["failures"], state["retry_at"] = 0, 0
-            if temps:
+            # A different process may have received a Retry-After while
+            # this request was in flight.
+            if not _waiting(state["retry_at"]):
+                state["failures"], state["retry_at"] = 0, 0
+            if temps and (required_hour is None or required_hour in temps):
                 state["cells"].pop(cell, None)
             else:
                 failures = state["cells"].get(cell, (0, 0))[0] + 1

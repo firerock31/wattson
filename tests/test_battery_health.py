@@ -812,6 +812,22 @@ class WeatherFillTests(DatabaseCase):
         clock.return_value += 200
         self.assertEqual(self.trips(1, self.fine), 1)
 
+    def test_late_success_cannot_cancel_another_process_backoff(self):
+        def slow_success(*args):
+            refused = urllib.error.HTTPError("u", 429, "busy", {"Retry-After": "7200"}, None)
+            self.assertEqual(self.trips(1, refused), 1)
+            return self.fine(*args)
+
+        self.assertEqual(self.trips(1, slow_success), 1)
+        self.assertEqual(self.trips(2, self.fine), 0)
+        with db.connect() as con:
+            self.assertEqual(weather._state(con)["used"], 2)
+            self.assertEqual(weather.temp_for_trip(con, self.noon, 41, -98.8), 50)
+
+    def test_missing_trip_hour_does_not_spend_the_day_budget(self):
+        self.assertEqual(self.trips(1, lambda *args: {9: 50.0}), 1)
+        self.assertEqual(self.trips(1, self.fine), 0)
+
     def test_a_place_without_weather_does_not_hold_up_the_others(self):
         bad = urllib.error.HTTPError("u", 400, "no data", {}, None)
         for nothing in (bad, lambda *a: {}):
