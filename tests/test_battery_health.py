@@ -482,6 +482,26 @@ class DashboardTests(DatabaseCase):
         self.assertIn("Adjusted to first known temperature", card)
         self.assertIn("/api/battery-health.csv", card)
 
+    def test_card_marks_software_changes_on_the_chart(self):
+        self.seed(300, cold_kwh=0.06)
+        card = self.card()
+        self.assertNotIn("Software", card)
+        self.assertNotIn('class="mark"', card)
+        for version, day in (("2026.40.1", 0), ("2026.47.0", 100),
+                             ("2026.47.9", 108), ("2027.03.0", 200)):
+            self.install(version, day)
+        card = self.card()
+        self.assertIn("Software 2027.03.0, first seen Apr 27, 2027.", card)
+        self.assertEqual(card.count('class="mark"'), 3)
+        self.assertIn('class="axis">2026.47.0<', card)
+        # Too close to the one before for its own label, so only a tooltip.
+        self.assertNotIn('class="axis">2026.47.9<', card)
+        self.assertIn("<title>Software 2026.47.9</title>", card)
+        state = json.loads((self.page.parent / "telemetry.json").read_text())
+        self.assertEqual(state["battery_health"]["software"],
+                         "Software 2027.03.0, first seen Apr 27, 2027.")
+        self.assertEqual(state["battery_health"]["shifts"], [])
+
     def test_short_history_shows_no_yearly_rate_or_chart(self):
         self.seed(30, loss_pct=20)
         card = self.card()

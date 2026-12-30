@@ -101,6 +101,7 @@ h2.sec{font-size:32px;font-weight:750;letter-spacing:-0.8px;margin:38px 0 14px}
 .bar-sub{fill:var(--faint);font-size:11px}
 .linechart{width:100%;display:block}
 .grid{stroke:#2b2b2e;stroke-width:1}
+.mark{stroke:var(--faint);stroke-width:1.5;stroke-dasharray:3 3}
 .axis{fill:var(--faint);font-size:12px}
 .seg{display:flex;gap:8px;margin:12px 0 14px}
 .seg button{flex:1;border:0;border-radius:14px;padding:11px 0;font-size:15px;

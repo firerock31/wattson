@@ -1163,7 +1163,12 @@ function renderDetails(quiet = false) {
           esc(h.verdict + (h.confidence ? ` (${h.confidence} confidence)` : "")) +
           '</p><small class="footnote">' +
           esc(h.note) +
-          '</small><p><a class="text-action" href="classic#battery-health">See the trend in Classic</a></p>',
+          "</small>" +
+          [...h.shifts, h.software]
+            .filter(Boolean)
+            .map((line) => `<p><small class="footnote">${esc(line)}</small></p>`)
+            .join("") +
+          '<p><a class="text-action" href="classic#battery-health">See the trend in Classic</a></p>',
       );
     }
     plot($("detail-chart"), 1, $("detail-chart-caption"));

@@ -540,10 +540,12 @@ def _battery_svg(series: list[tuple[str, float]]) -> str:
 
 def _pack_svg(series: list[tuple[str, float, float]],
               baseline_label: str = "",
-              names=("Pack capacity", "Implied full range")) -> str:
+              names=("Pack capacity", "Implied full range"),
+              marks: list[tuple[float, str]] = ()) -> str:
     """Dual indexed trend: pack capacity vs implied full range (or the pair
     called `names`), each = 100 at the fixed baseline (first week of data).
-    series: (label, first_idx, second_idx).
+    series: (label, first_idx, second_idx). marks: (position between points,
+    text) to draw as labelled vertical lines.
 
     The y-axis is anchored at 100 on top and extends only downward (floor
     90 unless the data dips lower): for a degradation chart the only
@@ -577,6 +579,21 @@ def _pack_svg(series: list[tuple[str, float, float]],
         return (f'<polyline points="{pts}" fill="none" stroke="{color}"'
                 f' stroke-width="3" stroke-linejoin="round"'
                 f' stroke-linecap="round"/>' + dots)
+    ticks, label_from = [], 0.0
+    for at, text in marks:
+        x = X(at)
+        # Rough width of the 11px label, centred but kept inside the chart. A
+        # label that would run into the last one is left to the tooltip.
+        half = 3.3 * len(text)
+        mid = min(max(x, 40 + half), w - 18 - half)
+        shown = mid - half >= label_from
+        if shown:
+            label_from = mid + half + 6
+        ticks.append(
+            f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{h - bot}"'
+            f' class="mark"><title>Software {_esc(text)}</title></line>'
+            + (f'<text x="{mid:.1f}" y="11" text-anchor="middle"'
+               f' class="axis">{_esc(text)}</text>' if shown else ""))
     cap = [c for _, c, _ in series]
     rng = [r for _, _, r in series]
     n = len(series)
@@ -597,7 +614,7 @@ def _pack_svg(series: list[tuple[str, float, float]],
         + '</div>')
     return (legend +
         f'<svg viewBox="0 0 {w} {h}" class="linechart" role="img">'
-        + "".join(grid) + line(cap, GREEN) + line(rng, AMBER)
+        + "".join(grid + ticks) + line(cap, GREEN) + line(rng, AMBER)
         + labels + "</svg>")
 
 
@@ -629,10 +646,21 @@ def _battery_health_html(health: dict | None) -> str:
     ready = battery_health.show_rates(health)
     miles = health["per_10k_mi"]
     rng = health["range_change_pct"]
+    points = battery_health.adjusted_series(health)
     series = [(week.strftime("%b %d"), raw, adjusted) for week, raw, adjusted
-              in battery_health.adjusted_series(health)]
+              in points]
+    # Between the last week on the old version and the first on the new one.
+    marks = []
+    for day, version in health["software_changes"]:
+        i = sum(week + timedelta(days=6) < day for week, _, _ in points)
+        if 0 < i < len(points):
+            marks.append((i - 0.5, version))
     chart = (_pack_svg(series, "100 = baseline, weeks with weather only",
-                       ("As reported", "Adjusted to first known temperature"))
+                       ("As reported",
+                        "Adjusted for temperature and software shifts"
+                        if health["shifts"] else
+                        "Adjusted to first known temperature"),
+                       marks)
              if ready and len(series) > 1 else "")
     return (
         f'<div class="card" id="battery-health"><h3 class="row">'
@@ -658,6 +686,8 @@ def _battery_health_html(health: dict | None) -> str:
                   for line in battery_health.explain(health))
         + (f'<p class="note">By distance: {battery_health.fmt_rate(miles)}'
            ' per 10,000 miles.</p>' if miles else "")
+        + (f'<p class="note">{_esc(battery_health.software_note(health))}</p>'
+           if health["software"] else "")
         + '</div>')
 
 

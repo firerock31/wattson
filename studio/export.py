@@ -119,7 +119,9 @@ def battery_verdict(db, result):
     return result and dict(verdict=battery_health.headline(result),
                            confidence=result["confidence"],
                            change_pct=round(result["change_pct"], 1),
-                           note=battery_health.explain(result)[0])
+                           note=battery_health.explain(result)[0],
+                           software=battery_health.software_note(result),
+                           shifts=battery_health.shift_notes(result))
 
 
 def read_tracker(path, now, health=_NOT_COMPUTED):
