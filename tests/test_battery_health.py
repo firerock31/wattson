@@ -350,9 +350,6 @@ class DatabaseCase(unittest.TestCase):
         with db.connect() as con:
             con.execute("UPDATE snapshots SET sw_version=? WHERE ts >= ?",
                         (version, start.timestamp()))
-            # Snapshots never change once stored, so the daily figures do not
-            # look for that: start them over.
-            con.execute("DELETE FROM meta WHERE key='battery_days'")
 
     def seed(self, n, weather_cached=True, **pack):
         """Four readings a day of a synthetic pack, with private-looking
@@ -475,6 +472,33 @@ class DailyFiguresTests(DatabaseCase):
                 self.assertEqual(bh.load_days(con, save=True),
                                  bh.daily(bh.load(con), ZoneInfo("Asia/Tokyo")))
             self.check(con)
+
+    def test_versions_added_to_saved_days_reveal_a_software_shift(self):
+        self.seed(400, cold_kwh=0.06)
+        with db.connect() as con:
+            con.execute("UPDATE snapshots SET capacity_kwh = capacity_kwh - 2 WHERE ts >= ?",
+                        (self.noon(250) - 43200,))
+            self.assertEqual(bh.analyze_db(con, save=True)["shifts"], [])
+        for i, day in enumerate((0, 40, 95, 150, 200, 250, 310, 360)):
+            self.install(f"2026.{i}.0", day)
+        with db.connect() as con:
+            r = bh.analyze_db(con)
+        shift, = r["shifts"]
+        self.assertEqual((shift["version"], shift["changed"]),
+                         ("2026.5.0", START + timedelta(days=250)))
+        self.assertAlmostEqual(shift["kwh"], -2, delta=0.4)
+        self.assertIn(r["verdict"], ("stable", "seasonal"))
+        self.assertEqual(r["confidence"], "medium")
+        self.assertIn("may be a BMS recalibration", bh.text_report(r))
+
+    def test_a_corrected_or_removed_reading_is_noticed(self):
+        self.seed(20)
+        with db.connect() as con:
+            for change in ("UPDATE snapshots SET capacity_kwh = 80 WHERE id = 30",
+                           "DELETE FROM snapshots WHERE id BETWEEN 9 AND 12"):
+                bh.load_days(con, save=True)
+                con.execute(change)
+                self.check(con)
 
     def test_export_only_reads_and_works_before_an_upgrade(self):
         self.seed(30)

@@ -210,6 +210,12 @@ def init():
         # Keeps "the last known version" cheap for a car that reports none.
         con.execute("CREATE INDEX IF NOT EXISTS idx_snap_sw ON snapshots(ts)"
                     " WHERE sw_version IS NOT NULL")
+        # battery_days follows new readings by id, so it cannot see an old one
+        # being corrected or removed. Dropping its marker starts it over.
+        for change in ("UPDATE", "DELETE"):
+            con.execute(f"CREATE TRIGGER IF NOT EXISTS battery_days_{change.lower()}"
+                        f" AFTER {change} ON snapshots BEGIN"
+                        " DELETE FROM meta WHERE key = 'battery_days'; END")
         trip_cols = {r["name"] for r in
                      con.execute("PRAGMA table_info(trips)").fetchall()}
         if "bracketed" not in trip_cols:

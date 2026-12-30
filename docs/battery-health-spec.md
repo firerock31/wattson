@@ -230,8 +230,9 @@ temperature and may stay at "not enough data".
 The `battery_days` table keeps the figures for each day, so a publish or export
 does not read every snapshot again. A day is worked out again when readings or
 temperatures arrive for it; the result always equals a full read. The poller
-saves them; exports and the command line only read. Editing old snapshots by
-hand is not noticed: delete the `battery_days` row from `meta` afterwards.
+saves them; exports and the command line only read. Editing or deleting old
+snapshots removes the `battery_days` row from `meta` (a database trigger does
+this), so every day is worked out again.
 
 `python tools/battery_health_bench.py` times this on a made-up database:
 
