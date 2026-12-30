@@ -11,6 +11,14 @@ you'll actually enjoy checking.
   </a>
 </p>
 
+## New in 0.16.2: scheduled charges show their real time
+
+If you plug in at 10 PM and charging starts at 2 AM, Wattson no longer counts
+the hours in between as charging, so the session's length and average power
+are right. Past sessions correct themselves, and prices you entered stay with
+them. The activity bar also stops mistaking a battery reading that catches up
+after sleep for climate use. See [CHANGELOG.md](CHANGELOG.md) for the details.
+
 ## New in 0.16.0: is it the battery, or the cold?
 
 Wattson now has a **Battery health** view, contributed by Scott Hanselman
@@ -270,9 +278,11 @@ the fuel savings, phantom drain charts, and CSV export below.
 ## Recent updates
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history. Latest:
+correct times for scheduled charges (0.16.2), a fix for signing in from a
+download link (0.16.1), and
 **Battery health** (0.16.0, thanks @shanselman), which tells cold weather and
-software updates apart from a real downward trend, and relative links for
-running Wattson under a path.
+software updates apart from a real downward trend, along with relative links
+for running Wattson under a path.
 Before that, clearer parked days in the All activity list (0.15.3), no more phantom charging sessions when the car wakes up
 (0.15.2), a tidier All activity list on busy charging days (0.15.1,
 thanks @gdalgas), and **savings vs gas in Studio** (0.15.0), with gas prices from the
