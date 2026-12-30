@@ -120,8 +120,11 @@ async def _query_state(client: Rivian, vehicle_id: str, props) -> dict:
         with governor.slot("riv", "vehicleState"):
             try:
                 resp = await client.get_vehicle_state(vehicle_id, props)
+            except (RivianApiRateLimitError, RivianTemporarilyLockedError):
+                raise
             except RivianApiException as exc:
-                if _is_unauthenticated(exc) or not _rejected(exc):
+                if (props == PROPS or 429 in exc.args or _is_unauthenticated(exc)
+                        or not _rejected(exc)):
                     raise
                 # Rivian answered, so this is no reason for the governor to
                 # slow down: take it out of the slot before raising it.
@@ -160,11 +163,23 @@ async def _fetch(vehicle_id: str, user_session_token: str) -> dict:
         except (RivianApiRateLimitError, RivianTemporarilyLockedError):
             raise
         except RivianApiException as exc:
-            if not _errors(exc):
-                raise  # no answer at all, so nothing to do with the fields
-            hold = REJECTED_HOLD_S if _rejected(exc) else UNSURE_HOLD_S
+            errors = _errors(exc)
+            if 429 in exc.args or not errors:
+                raise
+            if _rejected(exc):
+                _hold_optional_props(REJECTED_HOLD_S)
+                # The client raises even when only the optional resolver
+                # failed and GraphQL returned the rest of the snapshot.
+                if all(isinstance(e.get("path"), list)
+                       and e["path"][:2] == ["vehicleState", optional[0]] for e in errors):
+                    for arg in exc.args:
+                        if isinstance(arg, dict) and isinstance(arg.get("data"), dict):
+                            state = arg["data"].get("vehicleState")
+                            if isinstance(state, dict) and any(p in state for p in PROPS):
+                                return state
+                return await _query_state(client, vehicle_id, PROPS)
         state = await _query_state(client, vehicle_id, PROPS)
-        _hold_optional_props(hold)
+        _hold_optional_props(UNSURE_HOLD_S)
         return state
 
 

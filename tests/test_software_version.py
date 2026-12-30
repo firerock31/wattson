@@ -119,6 +119,27 @@ class OptionalFieldTests(SoftwareVersionCase):
         self.assertEqual(state, STATE)
         self.assertEqual(self.held_hours(), 1)
 
+    def test_optional_resolver_error_keeps_partial_data_without_retry(self):
+        failure = error("INTERNAL_SERVER_ERROR", path=["vehicleState", "otaCurrentVersion"])
+        partial = STATE | {"otaCurrentVersion": None}
+        state, queries = self.poll(lambda q: reply(partial) | failure)
+        self.assertEqual((state, len(queries)), (partial, 1))
+        self.assertEqual(self.held_hours(), 7 * 24)
+
+    def test_rejection_survives_failed_fallback(self):
+        result, queries = self.poll(lambda q: REJECTED if "otaCurrentVersion" in q
+                                    else aiohttp.ClientError())
+        self.assertIsInstance(result, Exception)
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(self.held_hours(), 7 * 24)
+
+    def test_rate_limit_on_optional_path_still_starts_cooldown(self):
+        result, queries = self.poll(lambda q: error(
+            "RATE_LIMIT", path=["vehicleState", "otaCurrentVersion"]))
+        self.assertIsInstance(result, riv.RivianApiRateLimitError)
+        self.assertEqual(len(queries), 1)
+        self.assertIsNotNone(governor.cooldown_until())
+
     def test_other_failures_are_not_blamed_on_the_field(self):
         for failure, requests in ((error("INTERNAL_SERVER_ERROR"), 2),
                                   (error("RATE_LIMIT"), 1),
