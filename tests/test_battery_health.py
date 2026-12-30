@@ -480,6 +480,27 @@ class DailyFiguresTests(DatabaseCase):
             self.add(con, self.noon(20))  # an old reading turns up
             self.check(con)
 
+    def test_equal_weather_totals_do_not_hide_a_changed_cell(self):
+        self.seed(2)
+        with db.connect() as con:
+            self.check(con)
+            con.execute("UPDATE weather_cache SET lat_r = 45")
+            self.check(con)
+
+    def test_concurrent_correction_cannot_be_overwritten_by_a_stale_save(self):
+        self.seed(2)
+        save_days = bh._save_days
+
+        def correct_then_save(*args):
+            with db.connect() as other:
+                other.execute("UPDATE snapshots SET capacity_kwh = 72")
+            save_days(*args)
+
+        with db.connect() as con:
+            with mock.patch.object(bh, "_save_days", side_effect=correct_then_save):
+                bh.load_days(con, save=True)
+            self.check(con, save=False)
+
     def test_restored_database_and_changed_settings_start_over(self):
         self.seed(20)
         with db.connect() as con:

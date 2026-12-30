@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
@@ -908,19 +909,19 @@ def _weather_stamps(con) -> dict[date, str]:
     Weather is often filled in long after the day itself. Trips count for
     the days around them too, because their temperature reaches 12 hours.
     """
-    found = defaultdict(lambda: [0, 0.0, 0, 0.0, 0])
-    for day, n, total in con.execute(
-            "SELECT day, COUNT(temp_f), TOTAL(temp_f) FROM weather_cache GROUP BY day"):
-        found[date.fromisoformat(day)][:2] = n, total
+    # Counts and sums miss corrections that move a temperature to a
+    # different hour or cell, or swap the temperatures of two trips.
+    found = defaultdict(hashlib.sha256)
+    for day, hour, lat, lon, temp in con.execute(
+            "SELECT day, hour, lat_r, lon_r, temp_f FROM weather_cache"
+            " WHERE temp_f IS NOT NULL ORDER BY day, hour, lat_r, lon_r"):
+        found[date.fromisoformat(day)].update(repr((hour, lat, lon, temp)).encode())
     for ts, temp in con.execute(
             "SELECT start_ts, temp_f FROM trips WHERE temp_f IS NOT NULL ORDER BY start_ts"):
         day = _local_day(ts)
         for d in (day - timedelta(days=1), day, day + timedelta(days=1)):
-            mark = found[d]
-            mark[2:] = mark[2] + 1, mark[3] + temp, mark[4] + ts
-    return defaultdict(str, {day: "/".join(f"{v:.1f}" if i in (1, 3) else str(v)
-                                           for i, v in enumerate(mark))
-                             for day, mark in found.items()})
+            found[d].update(repr((ts, temp)).encode())
+    return defaultdict(str, {day: mark.hexdigest() for day, mark in found.items()})
 
 
 def load_days(con, save: bool = False) -> list[dict]:
@@ -932,6 +933,16 @@ def load_days(con, save: bool = False) -> list[dict]:
     change. With save, the result is stored; without, the database is only
     read, so an export works on a read-only connection.
     """
+    if con.in_transaction:
+        return _load_days(con, save)
+    # Pin one WAL snapshot for the marker, cached rows and source data.
+    # If another writer commits first, SQLite rejects our stale cache save.
+    with con:
+        con.execute("BEGIN")
+        return _load_days(con, save)
+
+
+def _load_days(con, save):
     settings = f"{DAYS_VERSION} {LOCAL_TZ.key} {ODOMETER_METERS_PER_UNIT}"
     newest = con.execute("SELECT MAX(id) FROM snapshots").fetchone()[0]
     if newest is None:
