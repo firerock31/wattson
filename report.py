@@ -27,8 +27,10 @@ import math
 import os
 import time
 import traceback
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, timedelta
+from operator import itemgetter
 from pathlib import Path
 
 import battery_health
@@ -1803,7 +1805,6 @@ def _idle_history(drains: list[dict], snapshots) -> tuple[list[dict], dict | Non
     """
     out = []
     open_park = None
-    from bisect import bisect_left, bisect_right
     all_syncs = sorted({s["cloud_sync_ts"] for s in snapshots
                         if s.get("cloud_sync_ts")})
     for d in drains:
@@ -1860,11 +1861,15 @@ def _idle_history(drains: list[dict], snapshots) -> tuple[list[dict], dict | Non
 
 
 
+_ts = itemgetter("ts")
+
+
 def _sleep_share(snapshots, t1: int, t2: int, hrs: float) -> dict:
     """Share of a parked window the car spent quiet (cloud offline, our best
     deep-sleep proxy) vs online vs unknown. cloud_online is null on polls
-    from before we started storing it."""
-    win = [s for s in snapshots if t1 <= s["ts"] <= t2]
+    from before we started storing it. Snapshots are oldest first."""
+    win = snapshots[bisect_left(snapshots, t1, key=_ts):
+                    bisect_right(snapshots, t2, key=_ts)]
     if not win or not hrs:
         return {"quiet_h": None, "online_h": None, "unknown_h": None}
     nq = sum(1 for s in win if s.get("cloud_online") == 0)
