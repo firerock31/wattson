@@ -53,6 +53,15 @@ def pack_days(n, loss_pct=0.0, cold_kwh=0.0, lag_days=0, range_loss_pct=0.0,
     return out
 
 
+def updated(days, on, kwh=0.0, reads=None):
+    """days with a software update on day `on`, and a kwh jump in the
+    estimate on day `reads` (the same day unless given)."""
+    for i, d in enumerate(days):
+        d["sw"] = "2026.47.0" if i >= on else "2026.40.1"
+        d["capacity"] += kwh if i >= (on if reads is None else reads) else 0
+    return days
+
+
 def snap(ts, **over):
     return {"ts": ts, "soc": 60.0, "capacity_kwh": KWH, "range_mi": 195.0,
             "charger_state": None, "odometer": None, "cloud_online": 1,
@@ -182,6 +191,54 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("does not confirm", " ".join(bh.explain(r)))
 
 
+class SoftwareShiftTests(unittest.TestCase):
+    def test_drop_at_an_update_is_reported_and_kept_out_of_the_trend(self):
+        self.assertLess(bh.analyze_days(updated(pack_days(300), 900, -2.5))
+                        ["change_pct"], 1)
+        r = bh.analyze_days(updated(pack_days(300), 100, -2.5))
+        shift, = r["shifts"]
+        self.assertAlmostEqual(shift["kwh"], -2.5, delta=0.3)
+        self.assertEqual(shift["changed"], START + timedelta(days=100))
+        self.assertEqual((r["verdict"], r["confidence"]), ("stable", "low"))
+        self.assertAlmostEqual(r["adjusted"]["pct"][0], 0, delta=0.5)
+        self.assertLess(r["change_pct"], -2)  # still what the car reports
+        text = bh.text_report(r)
+        self.assertIn("Software changed to 2026.47.0 around Jan 17, 2027; capacity"
+                      " estimate shifted by -2.", text)
+        self.assertIn("may be a BMS recalibration, not wear.", text)
+
+    def test_drop_without_a_version_change_is_not_put_down_to_software(self):
+        for on in (0, 60, 900):  # one version throughout, or changed 40 days off
+            r = bh.analyze_days(updated(pack_days(300), on, -2.5, reads=100))
+            self.assertEqual(r["shifts"], [], on)
+            self.assertNotIn("recalibration", bh.text_report(r))
+
+    def test_drop_a_few_days_after_the_update_still_counts(self):
+        shift, = bh.analyze_days(updated(pack_days(300), 100, -2.5, reads=105))["shifts"]
+        self.assertEqual(shift["day"], START + timedelta(days=105))
+        self.assertEqual(shift["changed"], START + timedelta(days=100))
+
+    def test_cold_snap_at_an_update_is_not_put_down_to_software(self):
+        days = pack_days(300, temps=lambda d: 75 if d < START + timedelta(days=100)
+                         else 40, cold_kwh=0.06)
+        self.assertEqual(bh.analyze_days(updated(days, 100))["shifts"], [])
+
+    def test_steady_loss_is_still_found_across_regular_updates(self):
+        days = pack_days(400, loss_pct=4, cold_kwh=0.03)
+        for i, d in enumerate(days):
+            d["sw"] = f"2026.{i // 28}.0"
+        r = bh.analyze_days(days)
+        self.assertEqual((r["verdict"], len(r["software_changes"])), ("loss", 14))
+        self.assertEqual(r["shifts"], [])
+
+    def test_loss_hidden_by_a_rise_at_an_update_is_not_claimed(self):
+        r = bh.analyze_days(updated(pack_days(400, loss_pct=4), 180, 4))
+        self.assertGreater(r["shifts"][0]["kwh"], 3)
+        self.assertEqual((r["verdict"], r["reason"], r["confidence"]),
+                         ("inconclusive", "software", None))
+        self.assertIn("not a real gain", " ".join(bh.explain(r)))
+
+
 class AggregationTests(unittest.TestCase):
     T0 = int(datetime(2026, 11, 2, 12, tzinfo=LOCAL_TZ).timestamp())
 
@@ -266,6 +323,14 @@ class DatabaseCase(unittest.TestCase):
         self.addCleanup(env.stop)
         db.init()
         self.client = api.app.test_client()
+
+    def install(self, version, day):
+        """Snapshots from this day of the pack on have this software version."""
+        start = datetime.combine(START + timedelta(days=day), datetime.min.time(),
+                                 LOCAL_TZ)
+        with db.connect() as con:
+            con.execute("UPDATE snapshots SET sw_version=? WHERE ts >= ?",
+                        (version, start.timestamp()))
 
     def seed(self, n, weather_cached=True, **pack):
         """Four readings a day of a synthetic pack, with private-looking
@@ -354,12 +419,8 @@ class ExportTests(DatabaseCase):
 
     def test_software_version_and_the_week_it_changed(self):
         self.seed(28)  # from a Friday, so the weeks have 3, 7, 7, 7 and 4 days
-        with db.connect() as con:
-            for first, version in ((3, "2026.40.1"), (12, "2026.47.0")):
-                start = datetime.combine(START + timedelta(days=first),
-                                         datetime.min.time(), LOCAL_TZ)
-                con.execute("UPDATE snapshots SET sw_version=? WHERE ts >= ?",
-                            (version, start.timestamp()))
+        self.install("2026.40.1", 3)
+        self.install("2026.47.0", 12)
         expected = [(None, None), ("2026.40.1", 0), ("2026.47.0", 1),
                     ("2026.47.0", 0), ("2026.47.0", 0)]
         weeks = self.client.get("/api/battery-health.json").get_json()["weeks"]

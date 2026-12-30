@@ -58,6 +58,12 @@ LAG_WEEKS = 5               # window for a pack that follows the season slowly
 WARM_AGAIN_F = 5.0          # how close to the first weeks counts as warm again
 COLD_BELOW_F = 55.0         # threshold for a pack that only minds real cold
 
+# When a jump in the estimate is put down to a software update
+SHIFT_REACH_DAYS = 7        # a jump this close to the update counts as its doing
+SHIFT_WINDOW_DAYS = 28      # days compared on either side of the update
+SHIFT_MIN_DAYS = 5          # days with readings needed on both sides of a jump
+SHIFT_TEMP_F = 8.0          # weather that turned this much may explain it instead
+
 EXPORT_SCHEMA = 1
 EXPORT_FIELDS = ("week_start", "odometer_bucket_mi", "capacity_kwh_median",
                  "implied_range_mi_median", "ambient_temp_f_median",
@@ -258,6 +264,67 @@ def fit(xs, ys, temps=None) -> dict | None:
             "rss": rss}
 
 
+def _biggest_jump(days: list[dict]) -> tuple[int, tuple] | None:
+    """(index of the first day after it, kWh as (value, low, high)) of the
+    step that best explains these days on top of a straight line."""
+    line = [(d["day"] - days[0]["day"]).days for d in days]
+    caps = [d["capacity"] for d in days]
+    best = None
+    for i in range(SHIFT_MIN_DAYS, len(days) - SHIFT_MIN_DAYS + 1):
+        found = fit([int(j >= i) for j in range(len(days))], caps, line)
+        if found and (best is None or found["rss"] < best[1]["rss"]):
+            best = i, found
+    return best and (best[0], best[1]["slope"])
+
+
+def software_shifts(days: list[dict]) -> list[dict]:
+    """Jumps in the capacity estimate that came with a software update.
+
+    Around each update, find the biggest jump. It counts when it is within a
+    week of the update, clearly not noise, at least MATERIAL_PCT, and the
+    weather did not turn the same way at the same time.
+    """
+    changes, shifts = software_changes(days), []
+    if not changes:
+        return shifts
+    floor = MATERIAL_PCT / 100 * mean(d["capacity"] for d in days[:BASELINE_DAYS])
+    window = timedelta(days=SHIFT_WINDOW_DAYS)
+    # A jump hides a smaller one nearby, so look again after removing any.
+    for _ in range(2):
+        found = len(shifts)
+        level = without_shifts(days, shifts)
+        for changed, _version in changes:
+            near = [d for d in level if abs(d["day"] - changed) <= window]
+            jump = _biggest_jump(near)
+            if not jump:
+                continue
+            i, (kwh, low, high) = jump
+            day = near[i]["day"]
+            if (abs((day - changed).days) > SHIFT_REACH_DAYS
+                    or abs(kwh) < floor or low <= 0 <= high):
+                continue
+            warmer = [_median_of(part, "temp_f") for part in
+                      (near[max(0, i - SHIFT_REACH_DAYS):i],
+                       near[i:i + SHIFT_REACH_DAYS])]
+            if None not in warmer:
+                turned = warmer[1] - warmer[0]
+                if turned * kwh > 0 and abs(turned) >= SHIFT_TEMP_F:
+                    continue
+            at, version = min(changes, key=lambda c: abs(c[0] - day))
+            shifts.append({"version": version, "changed": at, "day": day,
+                           "kwh": kwh})
+            level = without_shifts(days, shifts)
+        if len(shifts) == found:
+            break
+    return sorted(shifts, key=lambda s: s["day"])
+
+
+def without_shifts(days: list[dict], shifts: list[dict]) -> list[dict]:
+    """days with the capacity estimate put back to its level before each shift."""
+    return [d | {"capacity": d["capacity"] - sum(
+        s["kwh"] for s in shifts if d["day"] >= s["day"])} for d in days]
+
+
 def temp_forms(weeks: list[dict]) -> dict[str, list[float]]:
     """Reasonable ways cold could act on the estimate, week by week.
 
@@ -375,11 +442,13 @@ def _confidence(r: dict) -> str | None:
         return None
     span = r["temp_span_days"] if r["adjusted"] else r["span_days"]
     level = 0 if span < 180 else 1 if span < FULL_YEAR_DAYS else 2
-    trend = r["adjusted"] or r["raw"]
+    trend = r["trend"]
     if (trend["pct"][2] - trend["pct"][1] > 2 * STABLE_CI_PCT
             or r["temp_weeks"] < 0.8 * r["n_weeks"]):
-        level = max(0, level - 1)
-    return ("low", "medium", "high")[level]
+        level -= 1
+    if r["shifts"]:
+        level -= 1
+    return ("low", "medium", "high")[max(0, level)]
 
 
 def analyze(samples: list[dict], tz=LOCAL_TZ) -> dict | None:
@@ -389,7 +458,29 @@ def analyze(samples: list[dict], tz=LOCAL_TZ) -> dict | None:
 
 
 def analyze_days(days: list[dict]) -> dict:
-    """The report from daily medians (see daily() for their shape)."""
+    """The report from daily medians (see daily() for their shape).
+
+    Wear is gradual, so a jump that came with a software update is taken out
+    of the days before the trend is fitted. Current figures, the raw trend
+    and the export stay as the car reported them.
+    """
+    shifts = software_shifts(days)
+    r = _analyze_days(days, shifts)
+    if shifts:
+        level = _analyze_days(without_shifts(days, shifts), shifts)
+        # Removing a rise can uncover a loss, but one that shows only after
+        # our own correction is not enough to claim it.
+        if level["verdict"] == "loss" != r["verdict"]:
+            level |= {"verdict": "inconclusive", "reason": "software",
+                      "confidence": None}
+        r |= {key: level[key] for key in (
+            "verdict", "reason", "confidence", "adjusted", "trend",
+            "temp_effect", "temp_form", "per_10k_mi")}
+        r["level_weeks"] = level["weeks"]
+    return r
+
+
+def _analyze_days(days: list[dict], shifts: list[dict]) -> dict:
     weeks = weekly(days)
     first, last = days[:BASELINE_DAYS], days[-BASELINE_DAYS:]
     base = mean(d["capacity"] for d in first)
@@ -431,7 +522,9 @@ def analyze_days(days: list[dict]) -> dict:
         # capacity that is down in the cold may simply come back.
         "warm_again": (mean(recent) >= mean(early) - WARM_AGAIN_F
                        if len(early) == len(recent) == LAG_WEEKS else None),
-        "weeks": weeks,
+        "weeks": weeks, "level_weeks": weeks, "shifts": shifts,
+        "software": _last_of(days, "sw"),
+        "software_changes": software_changes(days),
     }
     # Temperature only enters the fit when it varied enough, over enough of
     # the weeks, to be measurable.
@@ -453,6 +546,7 @@ def analyze_days(days: list[dict]) -> dict:
             r["forms_agree"] = (len(fits) == len(forms) and all(
                 f["slope"][2] < 0 and f["slope"][0] / base * 100 <= -MATERIAL_PCT
                 for f in fits.values()))
+    r["trend"] = r["adjusted"] or r["raw"]
     r["verdict"], r["reason"] = _judge(r)
     r["confidence"] = _confidence(r)
     if r["verdict"] != "insufficient":
@@ -479,16 +573,18 @@ def adjusted_series(r: dict) -> list[tuple[date, float, float]]:
     """(week, raw, adjusted) capacity, 100 = first-week baseline.
 
     Adjusted is what the car would have reported at the temperature of the
-    first week. Empty unless temperature and time can be told apart.
+    first week, without the shifts that came with software updates. Empty
+    unless temperature and time can be told apart.
     """
     if not r["temp_effect"]:
         return []
-    known = [w for w in r["weeks"] if w["temp_f"] is not None]
-    temps = temp_forms(known)[r["temp_form"]]
+    known = [(w, level["capacity"]) for w, level in zip(r["weeks"], r["level_weeks"])
+             if w["temp_f"] is not None]
+    temps = temp_forms([w for w, _ in known])[r["temp_form"]]
     coef, scale = r["temp_effect"][0], 100 / r["baseline_kwh"]
     return [(w["week"], w["capacity"] * scale,
-             (w["capacity"] - coef * (t - temps[0])) * scale)
-            for w, t in zip(known, temps)]
+             (level - coef * (t - temps[0])) * scale)
+            for (w, level), t in zip(known, temps)]
 
 
 # ----------------------------------------------------------- plain English
@@ -496,7 +592,9 @@ def adjusted_series(r: dict) -> list[tuple[date, float, float]]:
 def headline(r: dict) -> str:
     return {
         "insufficient": "Not enough data yet",
-        "inconclusive": "Too early to separate cold from wear",
+        "inconclusive": ("Too early to separate software from wear"
+                         if r["reason"] == "software" else
+                         "Too early to separate cold from wear"),
         "seasonal": "Consistent with cold weather",
         "loss": "Capacity estimate is falling",
         "stable": "Capacity estimate is stable",
@@ -514,6 +612,24 @@ def fmt_rate(rate: dict | None) -> str:
         return "-"
     value, low, high = rate["pct"]
     return f"{value:+.1f}% ({low:+.1f} to {high:+.1f})"
+
+
+def software_note(r: dict) -> str | None:
+    """The installed software version and when it was first seen."""
+    if not r["software"]:
+        return None
+    if not r["software_changes"]:
+        return f"Software {r['software']}."
+    day, version = r["software_changes"][-1]
+    return f"Software {version}, first seen {day:%b} {day.day}, {day.year}."
+
+
+def shift_notes(r: dict) -> list[str]:
+    """One sentence for each jump that came with a software update."""
+    return [f"Software changed to {s['version']} around {s['changed']:%b}"
+            f" {s['changed'].day}, {s['changed'].year}; capacity estimate shifted by"
+            f" {s['kwh']:+.1f} kWh \u2014 may be a BMS recalibration, not "
+            + ("wear." if s["kwh"] < 0 else "a real gain.") for s in r["shifts"]]
 
 
 def explain(r: dict) -> list[str]:
@@ -550,10 +666,16 @@ def explain(r: dict) -> list[str]:
         "unmatched": ("Some temperatures are missing from the first or last "
                       "five weeks, so we cannot compare those periods yet."),
         "flat": "The car's capacity estimate shows no meaningful loss.",
+        "software": ("Without the shift that came with a software update, the "
+                     "estimate would be falling. That depends on how large the "
+                     "shift was, which is too uncertain to call it a loss."),
     }
-    out = [reasons[r["reason"]]]
+    out = [reasons[r["reason"]]] + shift_notes(r)
+    if r["shifts"] and r["verdict"] != "insufficient":
+        out.append("The adjusted trend leaves software shifts out, and "
+                   "confidence is lower because their size is an estimate.")
     if r["verdict"] in ("seasonal", "stable"):
-        low = (r["adjusted"] or r["raw"])["pct"][1]
+        low = r["trend"]["pct"][1]
         if low <= -MATERIAL_PCT:
             out.append(f"The trend interval includes a decline of {-low:.1f}% a year.")
     pattern = {
@@ -599,7 +721,8 @@ def text_report(r: dict | None) -> str:
                              f"{value:+.2f} kWh ({low:+.2f} to {high:+.2f})")
         if r["per_10k_mi"]:
             lines.append(f"Per 10,000 miles: {fmt_rate(r['per_10k_mi'])}")
-    return "\n".join(lines + [""] + explain(r))
+    software = software_note(r)
+    return "\n".join(lines + [software] * bool(software) + [""] + explain(r))
 
 
 # ------------------------------------------------------------------ export
